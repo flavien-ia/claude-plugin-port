@@ -1,0 +1,7 @@
+{
+  "name": "events-plugin",
+  "version": "0.1.0",
+  "description": "Fixture: one hook per Claude Code event, and skills that launch subagents.",
+  "author": { "name": "Test Author" },
+  "license": "MIT"
+}

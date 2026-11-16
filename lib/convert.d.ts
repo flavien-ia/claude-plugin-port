@@ -44,6 +44,10 @@ export interface ConvertResult {
   excludedSkills: string[];
   /** Skills in the port. */
   skillCount: number;
+  /** Skills (by their port name) that launch a subagent, rewritten for the host and given a note. */
+  subagentSkills: string[];
+  /** How the host launches a subagent, in one line. */
+  subagentWay: string;
 }
 
 export interface SourceInfo {

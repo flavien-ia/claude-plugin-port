@@ -29,15 +29,22 @@ Then quit Antigravity completely and open it again: it discovers a new plugin fo
 
 The files nothing reads there (`.mcp.json`, `hooks/hooks.json`) stay out of the port. `.claude-plugin/plugin.json` stays: a plugin's scripts may read their own name or version in it, and Antigravity ignores the folder.
 
-### The guardrail hooks
+### The hooks
 
-The Claude Code `PreToolUse` command hooks become one Antigravity hook on the matching tools (`Bash` is `run_command`, `Read` is `view_file`, `Write` is `write_to_file`; Claude-only tools such as `Monitor` are left out). Its adapter translates Antigravity's payload into the one Claude Code feeds its hooks, runs your hook commands unchanged, with `CLAUDE_PLUGIN_ROOT` set, and answers in Antigravity's terms:
+The Claude Code command hooks become one named Antigravity hook whose adapter, `hooks/antigravity-guard.mjs`, translates Antigravity's payload into the one Claude Code feeds its hooks, runs your hook commands unchanged, with `CLAUDE_PLUGIN_ROOT` set, and answers in Antigravity's terms. Matchers name Antigravity's tools (`Bash` is `run_command`, `Read` is `view_file`, `Write` is `write_to_file`, `Edit` is `replace_file_content` or `multi_replace_file_content`, `Glob`, `Grep`, `LS`, `WebFetch`, `WebSearch`, `Agent` and `AskUserQuestion` have theirs; Claude-only tools such as `Monitor` are left out).
 
-- `deny` blocks the command, and the model reads the reason;
-- `ask` opens Antigravity's own permission dialog, showing the hook's reason;
-- no opinion prints nothing at all (Antigravity reads an empty `{}` as a refusal).
+- `PreToolUse`: `deny` blocks the command, and the model reads the reason; `ask` opens Antigravity's own permission dialog, showing the hook's reason; no opinion prints nothing at all (Antigravity reads an empty `{}` as a refusal there).
+- `PostToolUse`, and `PostToolUseFailure` when the call failed: a block reason or added context reaches the model at its next call, through a `PreInvocation` handler.
+- `UserPromptSubmit`: runs on `PreInvocation`, once per new user message. A block ends the turn and shows the reason to the user; context becomes a system message.
+- `SessionStart` (`SubagentStart` in a subagent conversation): context becomes a system message.
+- `Stop` (`SubagentStop` in a subagent conversation): a block becomes `"decision": "continue"` with the reason; `stop_hook_active` is Antigravity's `continuationActive`.
+- `PermissionRequest`, `PreCompact`, `PostCompact`, `SessionEnd` and `Notification` have no counterpart: they are left out, and the port says so.
 
-Verified on Windows with the Antigravity desktop app and the `agy` CLI 1.2.17: the hooks run in both, and a `deny` holds even under `agy --dangerously-skip-permissions`.
+Verified on Windows with the Antigravity desktop app and the `agy` CLI 1.2.17: `PreToolUse` hooks run in both, and a `deny` holds even under `agy --dangerously-skip-permissions`. The other events follow the hooks guide and schema shipped in `agy` 1.5.9 and are tested against fixtures.
+
+### Subagents
+
+A skill that launches a subagent (the Agent tool, `general-purpose`) is pointed at `invoke_subagent`: one entry per subagent in its `Subagents` list, which run concurrently, `TypeName` `self`, a self-contained `Prompt`. A note at the top of the skill says so, gives `agy -p "<prompt>" --output-format json` as the fallback, and asks the model to tell the user when a judgment could not be made by a fresh agent.
 
 ### Updating in place
 

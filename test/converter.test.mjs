@@ -10,6 +10,10 @@ import { buildBundle, INSTALLER_FILE } from "../lib/bundle.mjs";
 import { rewriteSkillNames } from "../lib/ports.mjs";
 import { checkCodexPlugin, frontmatterFields } from "../lib/targets/codex-check.mjs";
 import { checkAntigravityPlugin } from "../lib/antigravity.mjs";
+import { hookPlan, hookWarnings } from "../lib/hooks.mjs";
+import { renderGuardPlugin } from "../lib/guard.mjs";
+import { SUBAGENTS, rewriteSubagentTools, addSubagentNote } from "../lib/subagents.mjs";
+import { portSummary } from "../lib/ports.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.join(here, "..");
@@ -34,9 +38,9 @@ function fixtureFiles() {
   walk(FIXTURE, "");
   return out;
 }
-async function loadGuard(file, tag = "") {
+async function loadGuard(file, tag = "", client = undefined) {
   const { Guard } = await import(pathToFileURL(file).href + (tag ? `?${tag}` : ""));
-  return Guard({ directory: os.tmpdir(), project: {}, worktree: os.tmpdir() });
+  return Guard({ directory: os.tmpdir(), project: {}, worktree: os.tmpdir(), client });
 }
 /** Writes a bundle to a folder, as unzipping it would. */
 function unpack(bundle, dir) {
@@ -546,7 +550,7 @@ test("antigravity: plugin folder with manifest, mcp, hooks.json, and an adapter 
   assert.deepEqual(JSON.parse(read(dir, "mcp_config.json")).mcpServers.context7, { serverUrl: "https://mcp.context7.com/mcp" });
   const hooks = JSON.parse(read(dir, "hooks.json"));
   assert.equal(hooks["demo-plugin-guard"].PreToolUse[0].matcher, "run_command");
-  assert.equal(hooks["demo-plugin-guard"].PreToolUse[0].hooks[0].command, "node hooks/antigravity-guard.mjs");
+  assert.equal(hooks["demo-plugin-guard"].PreToolUse[0].hooks[0].command, "node hooks/antigravity-guard.mjs PreToolUse");
   for (const f of [".mcp.json", "hooks/hooks.json", "hooks/opencode.permission.json"]) {
     assert.ok(!fs.existsSync(path.join(dir, ...f.split("/"))), `${f} stays out of the port`);
   }
@@ -616,4 +620,232 @@ test("commands: claude-plugin-to-antigravity is a target like the others", () =>
   assert.match(help, /claude-plugin-to-antigravity --source/);
   assert.match(help, /--target <t>\s+codex \| opencode \| antigravity/);
   assert.throws(() => run(["--source", FIXTURE, "--target", "nope"]), /--target must be codex, opencode, antigravity/);
+});
+
+// ------------------------------------------------- every hook event, every host
+
+const EVENTS = path.join(here, "fixtures", "events-plugin");
+function eventFiles() {
+  const out = [];
+  const walk = (abs, rel) => {
+    for (const ent of fs.readdirSync(abs, { withFileTypes: true })) {
+      const a = path.join(abs, ent.name);
+      const r = rel ? `${rel}/${ent.name}` : ent.name;
+      if (ent.isDirectory()) walk(a, r); else out.push({ path: r, content: fs.readFileSync(a, "utf8") });
+    }
+  };
+  walk(EVENTS, "");
+  return out;
+}
+const eventHooks = () => JSON.parse(read(EVENTS, "hooks", "hooks.json"));
+/** Runs `fn` with $HOOK_LOG pointing at a fresh file, and returns the events the hook saw. */
+async function logged(fn) {
+  const log = path.join(tmp(), "hook.log");
+  const before = process.env.HOOK_LOG;
+  process.env.HOOK_LOG = log;
+  try { await fn(); } finally { if (before === undefined) delete process.env.HOOK_LOG; else process.env.HOOK_LOG = before; }
+  return fs.existsSync(log) ? read(log).trim().split(/\r?\n/) : [];
+}
+
+test("hook plans: each host ports the events it has a counterpart for and names the others", () => {
+  const hooks = eventHooks();
+  const codex = hookPlan("codex", hooks);
+  assert.deepEqual([...codex.dropped].sort(), ["Notification", "PostToolUseFailure"]);
+  assert.deepEqual([...codex.unmappedTools].sort(), ["Glob", "Read"], "Codex hooks no read or glob tool");
+  const oc = hookPlan("opencode", hooks);
+  assert.deepEqual(oc.dropped, ["PostToolUseFailure"]);
+  assert.deepEqual(oc.unmappedTools, []);
+  const ag = hookPlan("antigravity", hooks);
+  assert.deepEqual([...ag.dropped].sort(), ["Notification", "PermissionRequest", "PreCompact", "SessionEnd"]);
+  assert.deepEqual(ag.unmappedTools, []);
+  assert.deepEqual(hookWarnings("antigravity", ag, "Antigravity"), ["hooks: Antigravity has no equivalent for PermissionRequest, PreCompact, SessionEnd, Notification; those hooks are not ported"]);
+  assert.deepEqual(hookPlan("codex", JSON.parse(read(FIXTURE, "hooks", "hooks.json"))).unmappedTools, [], "Monitor is a Claude-only tool: no warning");
+});
+
+test("codex: every hook event is carried verbatim, and what Codex does not run is reported", () => {
+  const t = tmp();
+  const out = run(["--source", EVENTS, "--target", "codex", "--plugins-dir", t, "--marketplace-file", path.join(t, "mk.json"), "--no-install", "--no-validate"]);
+  assert.equal(read(t, "events-plugin", "hooks", "hooks.json"), read(EVENTS, "hooks", "hooks.json"));
+  assert.match(out, /- hooks: PreToolUse, PostToolUse, PermissionRequest, UserPromptSubmit, SessionStart, SubagentStart, Stop, SubagentStop, PreCompact, SessionEnd/);
+  assert.match(out, /! hooks: Codex has no equivalent for PostToolUseFailure, Notification; those hooks are not ported/);
+  assert.match(out, /! hooks: Codex does not hook Read, Glob; matchers naming only those tools never fire there/);
+});
+
+test("opencode: the generated plugin runs every event through OpenCode's plugin hooks", async () => {
+  const t = tmp();
+  const file = path.join(t, "events-plugin-guard.js");
+  fs.writeFileSync(file, renderGuardPlugin({ name: "events-plugin", root: { kind: "absolute", path: fwd(EVENTS) }, hooks: eventHooks(), askMode: "pass", generator: "test" }));
+  const prompts = [];
+  const client = {
+    session: {
+      get: async ({ path: { id } }) => ({ data: { id, parentID: id.startsWith("child") ? "main" : undefined } }),
+      promptAsync: async (req) => { prompts.push(req); },
+    },
+  };
+  const g = await loadGuard(file, "events", client);
+  for (const key of ["tool.execute.before", "tool.execute.after", "permission.ask", "chat.message", "experimental.chat.system.transform", "experimental.session.compacting", "event"]) {
+    assert.equal(typeof g[key], "function", key);
+  }
+  const seen = await logged(async () => {
+    // PreToolUse: deny from JSON and from exit code 2, args mapped to Claude Code's names
+    await assert.rejects(g["tool.execute.before"]({ tool: "bash", sessionID: "main", callID: "1" }, { args: { command: "rm -rf /" } }), /\[events-plugin\] no rm -rf \//);
+    await assert.rejects(g["tool.execute.before"]({ tool: "read", sessionID: "main", callID: "2" }, { args: { filePath: "/x/secret.txt" } }), /secrets stay closed/);
+    await g["tool.execute.before"]({ tool: "read", sessionID: "main", callID: "3" }, { args: { filePath: "/x/notes.txt" } });
+    // PostToolUse: added context and a block reason follow the output the model reads
+    const ok = { title: "", output: "all green", metadata: {} };
+    await g["tool.execute.after"]({ tool: "bash", sessionID: "main", callID: "4", args: { command: "npm test" } }, ok);
+    assert.equal(ok.output, "all green\n\nchecked after Bash");
+    const ko = { title: "", output: "1 FAIL", metadata: {} };
+    await g["tool.execute.after"]({ tool: "edit", sessionID: "main", callID: "5", args: { filePath: "a.js" } }, ko);
+    assert.equal(ko.output, "1 FAIL\n\n[events-plugin] the tests failed, fix them");
+    // PermissionRequest decides OpenCode's permission prompt
+    const allow = { status: "ask" };
+    await g["permission.ask"]({ type: "bash", pattern: "ls", sessionID: "main" }, allow);
+    assert.equal(allow.status, "allow");
+    const deny = { status: "ask" };
+    await g["permission.ask"]({ type: "bash", pattern: "deploy prod", sessionID: "main" }, deny);
+    assert.equal(deny.status, "deny");
+    // SessionStart and UserPromptSubmit reach the model through the system prompt
+    await g.event({ event: { type: "session.created", properties: { info: { id: "main" } } } });
+    await g["chat.message"]({ sessionID: "main" }, { message: {}, parts: [{ type: "text", text: "draw page 3" }] });
+    const sys = { system: [] };
+    await g["experimental.chat.system.transform"]({ sessionID: "main" }, sys);
+    assert.deepEqual(sys.system, ["session context (startup)", "Context for the prompt: draw page 3"]);
+    const next = { system: [] };
+    await g["experimental.chat.system.transform"]({ sessionID: "main" }, next);
+    assert.deepEqual(next.system, ["session context (startup)"], "prompt context is used once, session context always");
+    await assert.rejects(g["chat.message"]({ sessionID: "main" }, { message: {}, parts: [{ type: "text", text: "a forbidden word" }] }), /that word is forbidden here/);
+    // Stop: a block prompts the session again with the reason; the next idle passes stop_hook_active
+    await g.event({ event: { type: "session.idle", properties: { sessionID: "main" } } });
+    assert.equal(prompts.length, 1);
+    assert.deepEqual(prompts[0], { path: { id: "main" }, body: { parts: [{ type: "text", text: "[events-plugin] run the tests before stopping" }] } });
+    await g["chat.message"]({ sessionID: "main" }, { message: {}, parts: [{ type: "text", text: "(continuation)" }] }); // our own prompt: no hook
+    await g.event({ event: { type: "session.idle", properties: { sessionID: "main" } } });
+    assert.equal(prompts.length, 1, "stop_hook_active: the hook lets the session stop");
+    // a child session: SubagentStart and SubagentStop, never prompted again
+    await g.event({ event: { type: "session.created", properties: { info: { id: "child-1", parentID: "main" } } } });
+    await g.event({ event: { type: "session.idle", properties: { sessionID: "child-1" } } });
+    assert.equal(prompts.length, 1);
+    // PreCompact, SessionEnd, Notification
+    const compaction = { context: [] };
+    await g["experimental.session.compacting"]({ sessionID: "main" }, compaction);
+    assert.deepEqual(compaction.context, ["keep the decisions"]);
+    await g.event({ event: { type: "session.deleted", properties: { info: { id: "main" } } } });
+    await g.event({ event: { type: "permission.asked", properties: { sessionID: "main", title: "Run deploy?" } } });
+  });
+  assert.deepEqual(seen, [
+    "PreToolUse Bash", "PreToolUse Read", "PreToolUse Read", "PostToolUse Bash", "PostToolUse Edit",
+    "PermissionRequest Bash", "PermissionRequest Bash", "SessionStart startup", "UserPromptSubmit", "UserPromptSubmit",
+    "Stop", "Stop", "SubagentStart general", "SubagentStop", "PreCompact", "SessionEnd other", "Notification permission_prompt",
+  ]);
+});
+
+test("opencode: a plugin with only PreToolUse hooks keeps its single hook, and the CLI reports what has no counterpart", async () => {
+  const t = tmp();
+  const cfgDir = path.join(t, "oc");
+  const out = run(["--source", EVENTS, "--target", "opencode", "--opencode-dir", cfgDir, "--rules-file", "agents"]);
+  assert.match(out, /- hooks: PreToolUse -> tool\.execute\.before, PostToolUse -> tool\.execute\.after/);
+  assert.match(out, /! hooks: OpenCode has no equivalent for PostToolUseFailure; those hooks are not ported/);
+  const file = path.join(t, "d-guard.js");
+  fs.writeFileSync(file, renderGuardPlugin({ name: "d", root: { kind: "absolute", path: "/x" }, hooks: [{ matcher: "Bash", command: "true", timeout: 5 }], askMode: "soft", generator: "test" }));
+  const g = await loadGuard(file, "only-pre");
+  assert.deepEqual(Object.keys(g).sort(), ["config", "tool.execute.before"], "older callers may still pass a PreToolUse list; no other hook is installed");
+});
+
+/** Runs the Antigravity adapter of an unpacked plugin for one event. */
+function agRun(pluginDir, event, input, data) {
+  const out = execFileSync(process.execPath, [path.join("hooks", "antigravity-guard.mjs"), event], {
+    cwd: pluginDir, input: JSON.stringify(input), encoding: "utf8", env: { ...process.env, PLUGIN_DATA: data },
+  });
+  return out.trim() ? JSON.parse(out) : null;
+}
+
+test("antigravity: hooks.json carries every event Antigravity has, and the adapter answers each in its terms", async () => {
+  const bundle = buildBundle(eventFiles(), { target: "antigravity", generator: "test" });
+  assert.deepEqual(bundle.warnings, ["hooks: Antigravity has no equivalent for PermissionRequest, PreCompact, SessionEnd, Notification; those hooks are not ported"]);
+  const dir = path.join(unpack(bundle, tmp()), "plugins", "events-plugin");
+  assert.deepEqual(checkAntigravityPlugin(dir), []);
+  const spec = JSON.parse(read(dir, "hooks.json"))["events-plugin-guard"];
+  assert.deepEqual(Object.keys(spec), ["PreToolUse", "PostToolUse", "PreInvocation", "SessionStart", "Stop"]);
+  assert.equal(spec.PreToolUse[0].matcher, "run_command|view_file|replace_file_content|multi_replace_file_content|write_to_file|find_by_name");
+  assert.equal(spec.PostToolUse[0].matcher, "run_command|replace_file_content|multi_replace_file_content");
+  assert.equal(spec.PostToolUse[0].hooks[0].command, "node hooks/antigravity-guard.mjs PostToolUse");
+  for (const flat of ["PreInvocation", "SessionStart", "Stop"]) {
+    assert.ok(!("matcher" in spec[flat][0]) && spec[flat][0].command === `node hooks/antigravity-guard.mjs ${flat}`, `${flat} is a flat list of handlers`);
+  }
+  const data = tmp();
+  const common = { conversationId: "conv-1", workspacePaths: [os.tmpdir()], cwd: os.tmpdir() };
+  const seen = await logged(async () => {
+    assert.deepEqual(agRun(dir, "PreToolUse", { ...common, toolCall: { name: "view_file", args: { AbsolutePath: "/x/secret.env" } } }, data), { decision: "deny", reason: "[events-plugin] secrets stay closed" });
+    assert.equal(agRun(dir, "PreToolUse", { ...common, toolCall: { name: "view_file", args: { AbsolutePath: "/x/notes.md" } } }, data), null, "no opinion = no output");
+    assert.deepEqual(agRun(dir, "PostToolUse", { ...common, toolCall: { name: "run_command", args: { CommandLine: "npm test" } }, result: "2 FAIL" }, data), {});
+    assert.deepEqual(agRun(dir, "PostToolUse", { ...common, toolCall: { name: "run_command", args: { CommandLine: "npm x" } }, error: "exit status 1" }, data), {});
+    // The answers of PostToolUse, and the prompt's context, reach the model at its next call.
+    assert.deepEqual(agRun(dir, "PreInvocation", { ...common, lastUserInput: "draw page 3", invocationNum: 1 }, data), {
+      injectSteps: [
+        { systemMessage: { systemMessage: "[events-plugin] the tests failed, fix them" } },
+        { systemMessage: { systemMessage: "the call failed: exit status 1" } },
+        { systemMessage: { systemMessage: "Context for the prompt: draw page 3" } },
+      ],
+    });
+    assert.deepEqual(agRun(dir, "PreInvocation", { ...common, lastUserInput: "draw page 3", invocationNum: 2 }, data), {}, "the same message is not submitted twice");
+    assert.deepEqual(agRun(dir, "PreInvocation", { ...common, lastUserInput: "a forbidden word", invocationNum: 1 }, data), {
+      terminationBehavior: "terminate", injectSteps: [{ errorMessage: { userMessage: "[events-plugin] that word is forbidden here" } }],
+    });
+    assert.deepEqual(agRun(dir, "SessionStart", { ...common }, data), { injectSteps: [{ systemMessage: { systemMessage: "session context (startup)" } }] });
+    assert.deepEqual(agRun(dir, "SessionStart", { ...common, conversationId: "sub-1", parentConversationId: "conv-1" }, data), { injectSteps: [{ systemMessage: { systemMessage: "subagent context" } }] });
+    assert.deepEqual(agRun(dir, "Stop", { ...common, continuationActive: false, terminationReason: "NO_TOOL_CALL" }, data), { decision: "continue", reason: "[events-plugin] run the tests before stopping" });
+    assert.deepEqual(agRun(dir, "Stop", { ...common, continuationActive: true }, data), {});
+    assert.deepEqual(agRun(dir, "Stop", { ...common, conversationId: "sub-1", parentConversationId: "conv-1" }, data), {});
+  });
+  assert.deepEqual(seen, [
+    "PreToolUse Read", "PreToolUse Read", "PostToolUse Bash", "PostToolUseFailure Bash", "UserPromptSubmit", "UserPromptSubmit",
+    "SessionStart startup", "SubagentStart self", "Stop", "Stop", "SubagentStop self",
+  ]);
+});
+
+// ------------------------------------------------------------- subagents
+
+test("subagents: each host gets its own tool, a note with the parallel way and a said fallback, once", () => {
+  const files = eventFiles();
+  const expect = {
+    codex: ["Un subagent (`spawn_agent`, agent type `default`), avec cette mission", "(subagent, agent type `default`)", "use the `spawn_agent` tool, agent type `default`.", "**Subagents on Codex.**", "codex exec --ephemeral"],
+    opencode: ["Un subagent (the `task` tool, `subagent_type: general`), avec", "(subagent, subagent_type `general`)", "use the `task` tool, subagent_type `general`.", "**Subagents on OpenCode.**", "opencode run"],
+    antigravity: ["Un subagent (`invoke_subagent`, type `self`), avec", "(subagent, type `self`)", "use the `invoke_subagent` tool, type `self`.", "**Subagents on Antigravity.**", "agy -p"],
+  };
+  for (const [target, needles] of Object.entries(expect)) {
+    const res = convertFiles(files, { target, root: "/r", name: "events-plugin" });
+    assert.deepEqual(res.subagentSkills, ["judge"], target);
+    const judge = res.files.find((f) => f.path === "skills/judge/SKILL.md").content;
+    for (const n of needles) assert.ok(judge.includes(n), `${target}: ${n}\n${judge}`);
+    assert.ok(!/general-purpose|\bAgent tool/.test(judge), `${target}: no Claude Code tool left`);
+    assert.match(judge, /^---\nname: judge\ndescription: [^\n]+\n---\n\n<!-- claude-plugin-port: subagents -->\n> \*\*Subagents on /, "the note sits right after the frontmatter");
+    assert.match(judge, /not blind, so it is weaker, and the user should know/, "the fallback is said to the user");
+    assert.equal(judge.split("claude-plugin-port: subagents").length, 2, "one note");
+    const again = convertFiles(res.files, { target, root: "/r", name: "events-plugin" });
+    assert.equal(again.files.find((f) => f.path === "skills/judge/SKILL.md").content, judge, `${target}: converting the port again changes nothing`);
+    assert.ok(!res.files.find((f) => f.path === "skills/plain/SKILL.md").content.includes("Subagents on"), "a skill without subagents gets no note");
+    assert.ok(!res.files.find((f) => f.path === "skills/judge/grille.md").content.includes("Subagents on"));
+    assert.deepEqual(portSummary(res).slice(-1), [`- subagents: 1 skill(s) launch one (judge); rewritten to ${res.subagentWay}, and told to say so when a judgment could not be made by a fresh agent`]);
+  }
+  const t = tmp();
+  run(["--source", EVENTS, "--target", "codex", "--plugins-dir", t, "--marketplace-file", path.join(t, "mk.json"), "--no-install"]);
+  assert.deepEqual(checkCodexPlugin(path.join(t, "events-plugin")), [], "the note keeps the skill valid for Codex's check");
+});
+
+test("subagents: rewrites keep the prose and leave other words alone", () => {
+  const s = SUBAGENTS.opencode;
+  assert.equal(rewriteSubagentTools("Launch a judge (Agent, type general-purpose). The Task tool too. A task to do, an agent of change.", s),
+    "Launch a judge (the `task` tool, `subagent_type: general`). The `task` tool too. A task to do, an agent of change.");
+  assert.equal(addSubagentNote("No frontmatter.\n", s).split("\n")[0], "<!-- claude-plugin-port: subagents -->");
+  assert.match(addSubagentNote("---\r\nname: a\r\ndescription: b\r\n---\r\nBody\r\n", s), /^---\r\nname: a\r\ndescription: b\r\n---\r\n\r\n<!-- claude-plugin-port: subagents -->\r\n/, "CRLF files stay CRLF");
+});
+
+const HYPERBD = "C:/DEV/hyperbd";
+test("hyperbd (local only): the subagent skills are rewritten for every host", { skip: !fs.existsSync(HYPERBD) }, () => {
+  for (const target of ["codex", "opencode", "antigravity"]) {
+    const out = run(["--source", HYPERBD, "--target", target, "--bundle", path.join(tmp(), "b"), "--dry-run"]);
+    const line = out.split(/\r?\n/).find((l) => l.startsWith("- subagents:")) ?? "";
+    for (const skill of ["bd-audit", "bd-couverture", "bd-dialogues", "bd-voix", "hyperbd-juge", "hyperbd-vision-qa"]) assert.ok(line.includes(skill), `${target}: ${skill}\n${line}`);
+  }
 });

@@ -3,7 +3,8 @@ import type { PreToolUseHook } from "./convert";
 export interface GuardOptions {
   name: string;
   root: { kind: "absolute"; path: string } | { kind: "home"; rel: string };
-  hooks: PreToolUseHook[];
+  /** The plugin's hooks.json (every event), or a list of PreToolUse hooks. */
+  hooks: unknown | PreToolUseHook[];
   askMode: "soft" | "pass";
   mcp?: Record<string, unknown>;
   permission?: Record<string, unknown> | null;

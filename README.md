@@ -27,10 +27,55 @@ A Claude Code plugin is a directory with `.claude-plugin/plugin.json`, `skills/`
 | skill names outside lowercase letters, digits and single hyphens (typically `_helper`) | the naming rule of every host | renamed, every mention rewritten | renamed, every mention rewritten | renamed, every mention rewritten |
 | unquoted frontmatter scalars with `: ` etc. | strict YAML parsers | quoted | quoted | quoted |
 | `AskUserQuestion` | a Claude Code tool | "a direct question to the user" | "the `question` tool" | "the `ask_question` tool" |
+| a subagent request: `(Agent, type general-purpose)`, `subagent_type: "general-purpose"`, "the Agent tool", "the Task tool" | the Agent tool is Claude Code's (see [Subagents](#subagents)) | `spawn_agent`, agent type `default` | the `task` tool, `subagent_type: general` | `invoke_subagent`, type `self` |
 | the words "Claude Code" in skill texts | the model should not be told it runs somewhere else (`--no-rebrand` to keep) | "Codex" | "OpenCode" | "Antigravity" |
 | skill descriptions (`--short-descriptions`) | Codex budgets its skill catalog to 2% of the context and shortens past that | first sentence | first sentence | first sentence |
 
-The install path is absolute for a local install and `$HOME/<path>` in a bundle (bash and PowerShell both expand it inside double quotes). `templates/` is project payload and stays byte for byte, apart from the names of renamed skills. `hooks/` is carried verbatim: Codex runs `hooks/hooks.json` natively; on OpenCode a generated plugin runs the same PreToolUse hook commands; on Antigravity a generated `hooks.json` and its adapter (`hooks/antigravity-guard.mjs`) do, and the files nothing reads there (`.mcp.json`, `hooks/hooks.json`) stay out of the port; `.claude-plugin/plugin.json` stays, since a plugin's scripts may read their own version in it.
+The install path is absolute for a local install and `$HOME/<path>` in a bundle (bash and PowerShell both expand it inside double quotes). `templates/` is project payload and stays byte for byte, apart from the names of renamed skills. `hooks/` is carried verbatim: Codex runs `hooks/hooks.json` natively; on OpenCode a generated plugin runs the same hook commands through OpenCode's plugin hooks; on Antigravity a generated `hooks.json` and its adapter (`hooks/antigravity-guard.mjs`) do (see [Hooks](#hooks)), and the files nothing reads there (`.mcp.json`, `hooks/hooks.json`) stay out of the port; `.claude-plugin/plugin.json` stays, since a plugin's scripts may read their own version in it.
+
+### Hooks
+
+Every command hook of `hooks/hooks.json` runs unchanged, fed the JSON Claude Code feeds it (`hook_event_name`, `session_id`, `cwd`, `tool_name`, `tool_input` with Claude Code's argument names, `prompt`, `stop_hook_active`...), with `CLAUDE_PLUGIN_ROOT` set, and its answer (exit code 2, `permissionDecision`, `decision: "block"`, `additionalContext`, plain stdout of a prompt or session hook) acts through what the host has:
+
+| Claude Code event | Codex | OpenCode (generated plugin) | Antigravity (`hooks.json` + adapter) |
+|---|---|---|---|
+| `PreToolUse` | native | `tool.execute.before`: deny throws, ask follows `--ask-mode` | `PreToolUse`: deny blocks, ask opens the permission dialog |
+| `PostToolUse` | native | `tool.execute.after`: a block reason or added context follows the tool output the model reads | `PostToolUse`: a block reason or added context reaches the model at its next call (`PreInvocation`) |
+| `PostToolUseFailure` | not run | none | `PostToolUse` of a failed call |
+| `PermissionRequest` | native | `permission.ask`: allow or deny the permission prompt | none |
+| `UserPromptSubmit` | native | `chat.message`: a block refuses the prompt, context joins the system prompt of the next call | `PreInvocation`, once per new user message: a block ends the turn and shows the reason to the user, context becomes a system message |
+| `SessionStart` | native | event `session.created`, context in the session's system prompt | `SessionStart`, context as a system message |
+| `SubagentStart` | native | `session.created` of a child session | `SessionStart` of a subagent conversation |
+| `Stop` | native | event `session.idle`: a block prompts the session again with the reason (three times in a row at most) | `Stop`: a block becomes `"decision": "continue"` |
+| `SubagentStop` | native | `session.idle` of a child session, run without continuing it | `Stop` of a subagent conversation |
+| `PreCompact` | native | `experimental.session.compacting`, context added to the compaction prompt | none |
+| `PostCompact` | native | none | none |
+| `SessionEnd` | native | event `session.deleted` | none |
+| `Notification` | not run | event `permission.asked` (permission prompts only) | none |
+
+A hook whose event has no counterpart is left out, and the port says so. Matchers name Claude Code tools; the generated adapters match the host's tools under these names:
+
+| Claude Code tool | Codex | OpenCode | Antigravity |
+|---|---|---|---|
+| `Bash` | shell and `exec_command` | `bash` | `run_command` |
+| `Read` | not hooked | `read` | `view_file` |
+| `Write`, `Edit`, `MultiEdit` | `apply_patch` | `write`, `edit`, `apply_patch` | `write_to_file`, `replace_file_content`, `multi_replace_file_content` |
+| `Glob`, `LS`, `Grep` | not hooked | `glob`, `grep` | `find_by_name`, `list_dir`, `grep_search` |
+| `WebFetch`, `WebSearch` | not hooked (hosted tools) | `webfetch`, `websearch` | `read_url_content`, `search_web` |
+| `Agent` (formerly `Task`) | `spawn_agent` | `task` | `invoke_subagent` |
+| `AskUserQuestion` | | `question` | `ask_question` |
+
+A matcher that only names tools the host does not hook is reported. Claude-only tools (`Monitor`, `PowerShell`, `BashOutput`, `TodoWrite`, `NotebookEdit`...) are left out without a word: the host's shell is matched as `Bash`.
+
+### Subagents
+
+Claude Code skills often launch a subagent with the Agent tool, several at once, each with a fresh context: to judge a text or an image blind, or to audit disjoint batches. The port rewrites the tool references in place (see the table above) and puts a short note right after the frontmatter of each Markdown file that asks for a subagent, in the host's terms:
+
+- **Codex**: `spawn_agent` (agent type `default`, without forking the conversation), all spawned before waiting, then `wait_agent`; `view_image` for an image. Multi-agent is on by default in Codex 0.160 (`agents.enabled`).
+- **OpenCode**: the `task` tool with `subagent_type: "general"` and no `task_id`, which starts a child session that sees only its prompt; several `task` calls in one message run in parallel; `read` opens an image.
+- **Antigravity**: `invoke_subagent`, one entry per subagent in its `Subagents` list (they run concurrently), `TypeName` `self`, a self-contained `Prompt`.
+
+Each note gives a fallback for a host where the tool is missing (`codex exec --ephemeral --sandbox read-only -o <file>`, `opencode run`, `agy -p`, each a fresh context in a subprocess), and, when nothing works, tells the model to do the work in the conversation **and tell the user that it was not done by a fresh agent**, since a judgment made in the conversation is not blind. The note is added once (a marker comment keeps a second conversion from adding it again), the surrounding prose is kept in its language, and the port lists the skills concerned.
 
 ### Skill names
 
@@ -102,10 +147,11 @@ No disk, no environment lookups: a web server can convert an archive on download
 
 - Skills that spell out Claude Code specifics beyond what is rewritten (settings files, slash-command menus) keep saying them; read the port once, and write a host variant where the difference matters.
 - A skill name assembled at run time (`"_" + name`) is not seen by the rename.
-- Hooks other than PreToolUse are carried to Codex (which runs them) but not to OpenCode or Antigravity.
-- On Antigravity, a PreToolUse hook is ported for the tools that have a counterpart (`Bash`, `Read`, `Write`); Claude-only tools such as `Monitor` are left out.
+- Hook events without a counterpart are left out and reported: `PostToolUseFailure` and `Notification` on Codex (which runs the others itself), `PostToolUseFailure` and `PostCompact` on OpenCode, `PermissionRequest`, `PreCompact`, `PostCompact`, `SessionEnd` and `Notification` on Antigravity. On OpenCode a `SubagentStop` block does not keep the subagent going, and `UserPromptSubmit` blocks by throwing from `chat.message`.
+- The events beyond `PreToolUse` follow each host's documentation and schemas (Codex's hooks page, OpenCode's plugin SDK, the hooks guide and schema shipped in `agy` 1.5.9); they are tested against fixtures, not yet on a real machine.
+- A subagent request is recognised by its words (`subagent`, `sub-agent`, `sous-agent`, the Agent or Task tool, `subagent_type`); a skill that describes one otherwise gets no note. Antigravity's `self` type and argument names come from the `agy` binary, not from published documentation.
 - OpenCode's permission patterns are wildcards on the parsed command, less precise than a hook's regexes: the fragment mirrors, the hook decides.
-- The hosts move fast. Tested with Codex CLI 0.160, OpenCode 1.18.34, and Antigravity (desktop app and `agy` CLI 1.2.17, hooks, permissions dialog and plugin MCP checked on a real machine).
+- The hosts move fast. Tested with Codex CLI 0.160, OpenCode 1.18.34, and Antigravity (desktop app and `agy` CLI 1.2.17: PreToolUse hooks, permissions dialog and plugin MCP checked on a real machine). The other hook events and the subagent mappings were written against Codex 0.160, OpenCode 1.18.34 (plugin SDK 1.18.30) and `agy` 1.5.9.
 
 ## Development
 

@@ -25,7 +25,8 @@ Builds `~/plugins/<name>/`:
 - `skills/`: every `SKILL.md` with its path anchors rewritten to the install path, only the frontmatter keys Codex's skill validator accepts (`name`, `description`, `license`, `metadata`), skill names Codex accepts (a leading `_` becomes the internal prefix, `<plugin name>-` by default, and every mention follows), `AskUserQuestion` mapped to a direct question, the words "Claude Code" replaced by "Codex" (`--no-rebrand` to keep them).
 - `scripts/`, `templates/`, `.mcp.json`: scripts get the same anchor and rules-file rewrites; templates stay byte for byte; MCP servers are carried by the plugin.
 - `CLAUDE.md` becomes `AGENTS.md`, `~/.claude/CLAUDE.md` becomes `~/.codex/AGENTS.md`, in skills and scripts alike.
-- `hooks/`: **verbatim**. Codex runs a plugin's `hooks/hooks.json` natively, sets `CLAUDE_PLUGIN_ROOT` for the hook commands, and speaks the same stdin/stdout JSON as Claude Code. `permissionDecision: "deny"` blocks the call; `"ask"` is parsed but not supported by Codex yet, so it falls back to Codex's own approval policy. The manifest deliberately carries no `hooks` key: Codex's validator rejects it, and the default location is discovered without it.
+- `hooks/`: **verbatim**. Codex runs a plugin's `hooks/hooks.json` natively, sets `CLAUDE_PLUGIN_ROOT` for the hook commands, and speaks the same stdin/stdout JSON as Claude Code. `permissionDecision: "deny"` blocks the call; `"ask"` is parsed but not supported by Codex yet, so it falls back to Codex's own approval policy. The manifest deliberately carries no `hooks` key: Codex's validator rejects it, and the default location is discovered without it. Codex runs every event Claude Code has except `PostToolUseFailure` and `Notification`, which the port reports, along with matchers that only name tools Codex does not hook (`Read`, `Glob`, `Grep`, `WebFetch`...).
+- Subagents: a skill that launches one (the Agent tool, `general-purpose`) is pointed at `spawn_agent` (agent type `default`), all spawned before `wait_agent`; a note at the top of the skill gives `codex exec --ephemeral --sandbox read-only -o <file>` as the fallback and asks the model to tell the user when a judgment could not be made by a fresh agent.
 - Registers the plugin in `~/.agents/plugins/marketplace.json` (created if missing), runs the official `validate_plugin.py` when the plugin-creator skill is installed, then `codex plugin add <name>@personal`.
 
 On first use Codex asks you to review and trust each hook (it records the hash). A shell-heavy plugin needs Codex to run with trusted or full access, or the sandbox blocks its commands. Start a new Codex thread after installing.
@@ -69,7 +70,7 @@ It moves the installed copy to `~/.claude-plugin-to-codex/backups/` (outside the
 
 A plugin can state once what its ports need, in a `ports.json` at its root (`internalPrefix`, `exclude`, `keepSkillNames`), and give a skill a text of its own for Codex (`SKILL.codex.md` next to `SKILL.md`). Both are documented in the engine, [`claude-plugin-port`](https://www.npmjs.com/package/claude-plugin-port), along with the full table of what gets rewritten, the library API (`convertFiles`, `buildBundle`) and the limitations. This command is that engine with the host set to Codex.
 
-Tested with Codex CLI 0.154.
+Tested with Codex CLI 0.160.
 
 ## License
 

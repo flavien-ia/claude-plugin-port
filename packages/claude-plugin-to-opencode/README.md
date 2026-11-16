@@ -28,7 +28,8 @@ Installs under `~/.config/opencode/skills/<name>/` (OpenCode discovers `skills/*
 
 One file, `~/.config/opencode/plugins/<name>-guard.js`, does the rest when OpenCode starts:
 
-- **Hooks.** Its `tool.execute.before` hook runs **the same PreToolUse hook commands** as Claude Code, fed the same JSON (`tool_name`, `tool_input.command`, `cwd`, ...), with `CLAUDE_PLUGIN_ROOT` set. A `deny` decision (or exit code 2) throws, which blocks the tool call and hands the reason to the model. The plugin author keeps one decision function for every host.
+- **Hooks.** It runs **the same hook commands** as Claude Code, fed the same JSON (`tool_name`, `tool_input` with Claude Code's argument names, `cwd`, ...), with `CLAUDE_PLUGIN_ROOT` set, through OpenCode's plugin hooks: `PreToolUse` on `tool.execute.before` (a `deny` decision, or exit code 2, throws, which blocks the tool call and hands the reason to the model), `PostToolUse` on `tool.execute.after` (a block reason or added context follows the tool output), `PermissionRequest` on `permission.ask`, `UserPromptSubmit` on `chat.message`, `SessionStart` and `SubagentStart` on `session.created`, `Stop` on `session.idle` (a block prompts the session again with the reason, three times in a row at most), `SubagentStop`, `PreCompact` on `experimental.session.compacting`, `SessionEnd` on `session.deleted`, `Notification` on `permission.asked`. Context from prompt and session hooks joins the system prompt. `PostToolUseFailure` and `PostCompact` have no counterpart and are reported. The plugin author keeps one decision function for every host.
+- **Subagents.** A skill that launches a subagent (the Agent tool, `general-purpose`) is pointed at the `task` tool with `subagent_type: "general"`, several calls in one message to run them in parallel; a note at the top of the skill gives `opencode run` as the fallback and asks the model to tell the user when a judgment could not be made by a fresh agent.
 - **Configuration.** Its `config` hook adds the plugin's MCP servers (from `.mcp.json`) and permission rules (see below) to OpenCode's live configuration, never replacing what the user already wrote. `opencode.json` is left alone; `--write-config` also merges them into the file, for those who want them visible there.
 
 ### Asking the user
@@ -91,7 +92,7 @@ It moves the installed copy to `~/.claude-plugin-to-codex/backups/` (outside the
 
 A plugin can state once what its ports need, in a `ports.json` at its root (`internalPrefix`, `exclude`, `keepSkillNames`), and give a skill a text of its own for OpenCode (`SKILL.opencode.md` next to `SKILL.md`). Both are documented in the engine, [`claude-plugin-port`](https://www.npmjs.com/package/claude-plugin-port), along with the full table of what gets rewritten, the library API (`convertFiles`, `buildBundle`) and the limitations. This command is that engine with the host set to OpenCode.
 
-Tested with OpenCode 1.18.30.
+Tested with OpenCode 1.18.34 (plugin SDK 1.18.30). The hook events beyond `PreToolUse` are tested against fixtures.
 
 ## License
 
