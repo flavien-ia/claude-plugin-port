@@ -1,0 +1,44 @@
+{
+  "name": "claude-plugin-to-vibe",
+  "version": "0.7.0",
+  "description": "Port a Claude Code plugin to Mistral Vibe, as a native Vibe plugin (Agent Plugins 1.0): skills with rewritten path anchors and host-valid names, mcp.json, an ai.mistral.vibe/hooks.toml whose adapter runs the plugin's hooks (PreToolUse deny blocks, ask is put to the user once), rules file. Installs under ~/.vibe/plugins, or builds a portable bundle that installs by unzipping. The Mistral Vibe command of the claude-plugin-port engine.",
+  "type": "module",
+  "bin": {
+    "claude-plugin-to-vibe": "bin.mjs"
+  },
+  "files": [
+    "bin.mjs"
+  ],
+  "dependencies": {
+    "claude-plugin-port": "^0.7.0"
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "keywords": [
+    "claude-code",
+    "mistral-vibe",
+    "mistral",
+    "vibe",
+    "plugin",
+    "agent-plugins",
+    "skills",
+    "agent-skills",
+    "SKILL.md",
+    "AGENTS.md",
+    "hooks",
+    "converter",
+    "migration"
+  ],
+  "license": "MIT",
+  "author": "Flavien Chervet",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/flavien-ia/claude-plugin-port.git",
+    "directory": "packages/claude-plugin-to-vibe"
+  },
+  "bugs": {
+    "url": "https://github.com/flavien-ia/claude-plugin-port/issues"
+  },
+  "homepage": "https://github.com/flavien-ia/claude-plugin-port/tree/main/packages/claude-plugin-to-vibe#readme"
+}

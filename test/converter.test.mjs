@@ -14,6 +14,7 @@ import { hookPlan, hookWarnings } from "../lib/hooks.mjs";
 import { renderGuardPlugin } from "../lib/guard.mjs";
 import { SUBAGENTS, rewriteSubagentTools, addSubagentNote } from "../lib/subagents.mjs";
 import { portSummary } from "../lib/ports.mjs";
+import { checkVibePlugin, mcpForVibe, VIBE_SCHEMA } from "../lib/vibe.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.join(here, "..");
@@ -472,13 +473,16 @@ test("skill names: whole tokens only, and never a collision", () => {
 // ------------------------------------------------- real plugin, when present
 
 const HYPERVIBE = path.join(os.homedir(), ".claude", "plugins", "marketplaces", "local-desktop-app-uploads", "hypervibe");
+// The plugin's own test bench (scripts/tests/) names ${CLAUDE_*} on purpose, in
+// comments and in the strings it checks: what is left there is not a miss.
+const misses = (out, re = /residual/) => out.split(/\r?\n/).filter((l) => re.test(l) && !/scripts\/tests\/[^:]*: residual/.test(l));
 test("hypervibe (local only): both targets and both bundles build, and the guard denies a sweeping stage", { skip: !fs.existsSync(HYPERVIBE) }, async () => {
   const t = tmp();
   const outCodex = run(["--source", HYPERVIBE, "--target", "codex", "--plugins-dir", t, "--marketplace-file", path.join(t, "mk.json"), "--no-install", "--no-validate"]);
-  assert.ok(!/residual/.test(outCodex), outCodex);
+  assert.deepEqual(misses(outCodex), []);
   const cfgDir = path.join(t, "oc");
   const outOc = run(["--source", HYPERVIBE, "--target", "opencode", "--opencode-dir", cfgDir, "--rules-file", "agents"]);
-  assert.ok(!/residual/.test(outOc), outOc);
+  assert.deepEqual(misses(outOc), []);
   const hooks = await loadGuard(path.join(cfgDir, "plugins", "hypervibe-guard.js"), "hv");
   const call = (command) => hooks["tool.execute.before"]({ tool: "bash", sessionID: "s", callID: "c" }, { args: { command } });
   await assert.rejects(call("git add -A && git commit -m x"), /^Error: \[Hypervibe\] Sweeping stage refused/, "the hook's own signature is kept, not doubled");
@@ -486,14 +490,14 @@ test("hypervibe (local only): both targets and both bundles build, and the guard
   await call("git add src/index.ts");
   const agDir = path.join(t, "ag");
   const outAg = run(["--source", HYPERVIBE, "--target", "antigravity", "--plugins-dir", agDir]);
-  assert.ok(!/residual|check FAILED/.test(outAg), outAg);
+  assert.deepEqual(misses(outAg, /residual|check FAILED/), []);
   assert.deepEqual(checkAntigravityPlugin(path.join(agDir, "hypervibe")), []);
   const agGuard = guardRun(path.join(agDir, "hypervibe"), "git add -A && git commit -m x");
   assert.equal(agGuard.decision, "deny");
   assert.match(agGuard.reason, /^\[Hypervibe\] Sweeping stage refused/);
   for (const target of ["codex", "opencode", "antigravity"]) {
     const out = run(["--source", HYPERVIBE, "--target", target, "--bundle", path.join(t, `bundle-${target}`)]);
-    assert.ok(!/residual/.test(out), out);
+    assert.deepEqual(misses(out), []);
   }
   assert.deepEqual(checkCodexPlugin(path.join(t, "hypervibe")), [], "the real plugin passes the Codex check");
   const bundled = read(t, "bundle-codex", "plugins", "hypervibe", "skills", "start", "SKILL.md");
@@ -841,9 +845,87 @@ test("subagents: rewrites keep the prose and leave other words alone", () => {
   assert.match(addSubagentNote("---\r\nname: a\r\ndescription: b\r\n---\r\nBody\r\n", s), /^---\r\nname: a\r\ndescription: b\r\n---\r\n\r\n<!-- claude-plugin-port: subagents -->\r\n/, "CRLF files stay CRLF");
 });
 
+// ------------------------------------------------------------ mistral vibe
+
+test("vibe: a native Agent Plugins package, anchors on the install dir, and an adapter that runs the hooks", () => {
+  const t = tmp();
+  const out = run(["--source", FIXTURE, "--target", "vibe", "--plugins-dir", t]);
+  const root = path.join(t, "demo-plugin");
+  assert.ok(!/check FAILED|residual/.test(out), out);
+  assert.deepEqual(checkVibePlugin(root), []);
+  const manifest = JSON.parse(read(root, "plugin.json"));
+  assert.equal(manifest.$schema, VIBE_SCHEMA);
+  assert.equal(manifest.name, "demo-plugin");
+  assert.equal(manifest.extensions["ai.mistral.vibe"].schemaVersion, 1);
+  assert.ok(!fs.existsSync(path.join(root, ".mcp.json")), "Claude Code's own MCP file stays out");
+  assert.equal(JSON.parse(read(root, ".claude-plugin-to-codex.json")).target, "vibe");
+  for (const skill of fs.readdirSync(path.join(root, "skills"))) {
+    const text = read(root, "skills", skill, "SKILL.md");
+    assert.ok(!text.includes("${CLAUDE_"), skill);
+    assert.ok(text.replace(/\r\n/g, "\n").startsWith("---\nname: " + skill + "\n"), "the name is the folder's");
+  }
+  // The hooks: one hooks.toml entry per event, and an adapter that speaks Vibe's protocol.
+  const toml = read(root, "ai.mistral.vibe", "hooks.toml");
+  assert.ok(toml.includes('type = "pre_tool"') && toml.includes('command = "node ai.mistral.vibe/claude-hooks.mjs PreToolUse"'), toml);
+  assert.ok(!fs.existsSync(path.join(root, "hooks", "hooks.json")), "Claude Code's hooks.json stays out");
+  const data = tmp();
+  const vibeRun = (command, tool = "file_system.bash") => {
+    const input = JSON.stringify({ hook_event_name: "pre_tool", session_id: "s", cwd: os.tmpdir(), tool_name: tool, tool_call_id: "c", tool_input: { command } });
+    const answer = execFileSync(process.execPath, ["ai.mistral.vibe/claude-hooks.mjs", "PreToolUse"], { cwd: root, input, encoding: "utf8", env: { ...process.env, PLUGIN_ROOT: root, PLUGIN_DATA: data } });
+    return answer.trim() ? JSON.parse(answer) : null;
+  };
+  assert.equal(vibeRun("rm -rf /").decision, "deny");
+  assert.equal(vibeRun("rm -rf /", "process.start").decision, "deny", "a background command is a shell command too");
+  assert.equal(vibeRun("echo hello"), null, "no opinion = no output");
+  assert.equal(vibeRun("rm -rf /", "file_system.read_file"), null, "other tools are not the Bash hook's business");
+  const asked = vibeRun("git push origin main");
+  assert.equal(asked.decision, "deny", "Vibe has no ask: the first call is denied");
+  assert.ok(asked.reason.startsWith("[demo-plugin] A push publishes.") && asked.reason.includes("Ask the user first"), asked.reason);
+  assert.equal(vibeRun("git push origin main"), null, "the identical call passes once the user agreed");
+
+  const broken = { ...manifest, $schema: "https://example.com/other.json", interface: {} };
+  fs.writeFileSync(path.join(root, "plugin.json"), JSON.stringify(broken));
+  const problems = checkVibePlugin(root).join(" | ");
+  assert.ok(problems.includes("$schema must be exactly"), problems);
+  assert.ok(problems.includes('"interface" is not an Agent Plugins 1.0 field'), problems);
+});
+
+test("vibe: mcp.json keeps stdio and streamable HTTP, drops sse, and speaks ${PLUGIN_ROOT}", () => {
+  const warnings = [];
+  const mcp = mcpForVibe({ mcpServers: {
+    local: { command: "node", args: ["${CLAUDE_PLUGIN_ROOT}/server.mjs"], env: { DATA: "${CLAUDE_PLUGIN_ROOT}/data", PLUGIN_ROOT: "x" } },
+    remote: { type: "http", url: "https://example.com/mcp", headers: { "X-A": "b" } },
+    old: { type: "sse", url: "https://example.com/sse" },
+  } }, warnings);
+  assert.deepEqual(mcp.mcpServers.local, { type: "stdio", command: "node", args: ["${PLUGIN_ROOT}/server.mjs"], env: { DATA: "${PLUGIN_ROOT}/data" } });
+  assert.deepEqual(mcp.mcpServers.remote, { type: "streamable-http", url: "https://example.com/mcp", headers: { "X-A": "b" } });
+  assert.ok(!("old" in mcp.mcpServers));
+  assert.match(warnings.join(" | "), /"old" uses the sse transport/);
+  assert.equal(mcpForVibe({ mcpServers: {} }), null);
+});
+
+test("vibe: the bundle unzips into ~/.vibe and its installer updates the plugin", () => {
+  const files = fixtureFiles();
+  const first = buildBundle(withVersion(files, "1.0.0"), { target: "vibe" });
+  assert.equal(first.unzipInto, "$HOME/.vibe");
+  assert.ok(first.files.some((f) => f.path === "plugins/demo-plugin/plugin.json"));
+  assert.ok(first.files.every((f) => typeof f.content !== "string" || !f.path.includes("/skills/") || !f.content.includes("${CLAUDE_")));
+  const home = tmp();
+  const a = install("vibe", unpack(first, tmp()), home);
+  assert.equal(a.code, 0, JSON.stringify(a.out));
+  assert.equal(a.out.previousVersion, null);
+  const dir = path.join(home, ".vibe", "plugins", "demo-plugin");
+  assert.deepEqual(checkVibePlugin(dir), []);
+  const b = install("vibe", unpack(buildBundle(withVersion(files, "1.1.0"), { target: "vibe" }), tmp()), home);
+  assert.equal(b.code, 0, JSON.stringify(b.out));
+  assert.equal(b.out.previousVersion, "1.0.0");
+  assert.equal(b.out.version, "1.1.0");
+  assert.ok(b.out.next.includes("/reload"), b.out.next);
+});
+
 const HYPERBD = "C:/DEV/hyperbd";
 test("hyperbd (local only): the subagent skills are rewritten for every host", { skip: !fs.existsSync(HYPERBD) }, () => {
-  for (const target of ["codex", "opencode", "antigravity"]) {
+  for (const target of ["codex", "opencode", "antigravity", "vibe"]) {
     const out = run(["--source", HYPERBD, "--target", target, "--bundle", path.join(tmp(), "b"), "--dry-run"]);
     const line = out.split(/\r?\n/).find((l) => l.startsWith("- subagents:")) ?? "";
     for (const skill of ["bd-audit", "bd-couverture", "bd-dialogues", "bd-voix", "hyperbd-juge", "hyperbd-vision-qa"]) assert.ok(line.includes(skill), `${target}: ${skill}\n${line}`);

@@ -1,0 +1,5 @@
+# Fixtures and generated text are compared byte for byte: LF on every machine.
+* text=auto eol=lf
+*.png binary
+*.jpg binary
+*.zip binary

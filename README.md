@@ -6,12 +6,13 @@ The engine that ports a [Claude Code](https://docs.anthropic.com/en/docs/claude-
 npx claude-plugin-to-codex --source ./my-plugin       # OpenAI Codex
 npx claude-plugin-to-opencode --source ./my-plugin    # OpenCode
 npx claude-plugin-to-antigravity --source ./my-plugin # Google Antigravity
+npx claude-plugin-to-vibe --source ./my-plugin        # Mistral Vibe
 ```
 
-Each command speaks its host only: its help, its flags, its README ([Codex](packages/claude-plugin-to-codex/README.md), [OpenCode](packages/claude-plugin-to-opencode/README.md), [Antigravity](packages/claude-plugin-to-antigravity/README.md)). This package is what they share: the conversion, the bundles, the installer, the library API, and a generic command for scripts that serve every host:
+Each command speaks its host only: its help, its flags, its README ([Codex](packages/claude-plugin-to-codex/README.md), [OpenCode](packages/claude-plugin-to-opencode/README.md), [Antigravity](packages/claude-plugin-to-antigravity/README.md), [Mistral Vibe](packages/claude-plugin-to-vibe/README.md)). This package is what they share: the conversion, the bundles, the installer, the library API, and a generic command for scripts that serve every host:
 
 ```bash
-npx claude-plugin-port --source ./my-plugin --target codex|opencode|antigravity [--bundle <dir>] [--dry-run]
+npx claude-plugin-port --source ./my-plugin --target codex|opencode|antigravity|vibe [--bundle <dir>] [--dry-run]
 ```
 
 A Claude Code plugin is a directory with `.claude-plugin/plugin.json`, `skills/`, and often `scripts/`, `templates/`, `hooks/` and `.mcp.json`. Codex, OpenCode and Antigravity all read the same `SKILL.md` format, but none knows Claude Code's path anchors, its rules file, its tool names or its hook wiring. The engine rewrites exactly those, and nothing else. Idempotent, zero dependencies, Node 18+.
@@ -74,6 +75,7 @@ Claude Code skills often launch a subagent with the Agent tool, several at once,
 - **Codex**: `spawn_agent` (agent type `default`, without forking the conversation), all spawned before waiting, then `wait_agent`; `view_image` for an image. Multi-agent is on by default in Codex 0.160 (`agents.enabled`).
 - **OpenCode**: the `task` tool with `subagent_type: "general"` and no `task_id`, which starts a child session that sees only its prompt; several `task` calls in one message run in parallel; `read` opens an image.
 - **Antigravity**: `invoke_subagent`, one entry per subagent in its `Subagents` list (they run concurrently), `TypeName` `self`, a self-contained `Prompt`.
+- **Mistral Vibe**: `agents.spawn`, with no `config_name`, which gives a generic subagent this agent's tools (the built-in `explore` one is read-only). The tool's argument names are not published, so the note names the tool and leaves its schema to the model; `vibe -p` is the fallback.
 
 Each note gives a fallback for a host where the tool is missing (`codex exec --ephemeral --sandbox read-only -o <file>`, `opencode run`, `agy -p`, each a fresh context in a subprocess), and, when nothing works, tells the model to do the work in the conversation **and tell the user that it was not done by a fresh agent**, since a judgment made in the conversation is not blind. The note is added once (a marker comment keeps a second conversion from adding it again), the surrounding prose is kept in its language, and the port lists the skills concerned.
 
@@ -113,6 +115,7 @@ When a skill works differently on one host, give it a variant next to its `SKILL
 | codex | the home folder | `plugins/<name>/` (the plugin) and `.agents/plugins/marketplace.json` (a personal marketplace listing it; keep yours and add the entry if you already have one). Then install it from Codex's plugin browser, or `codex plugin add <name>@personal`. |
 | opencode | `~/.config/opencode` | `skills/<name>/` (the plugin) and `plugins/<name>-guard.js` (hooks, MCP servers and permission rules, root resolved from the home folder when it loads). Start a new session. |
 | antigravity | `~/.gemini/config` | `plugins/<name>/` (the plugin, with `plugin.json`, `hooks.json` and `mcp_config.json`). Quit Antigravity and open it again: it discovers a new plugin folder only at startup. |
+| vibe | `~/.vibe` | `plugins/<name>/` (the plugin, a native Agent Plugins 1.0 package with `plugin.json`, `mcp.json` and `ai.mistral.vibe/hooks.toml`). Type `/reload` in Vibe: no restart needed. |
 
 Bundles use `AGENTS.md` and `--ask-mode pass` when a permission fragment exists.
 
@@ -142,6 +145,14 @@ const { files, warnings, renamedSkills, excludedSkills } = buildBundle(files, { 
 ```
 
 No disk, no environment lookups: a web server can convert an archive on download. `ports.json` is read from the files; the options `internalPrefix`, `keepSkillNames`, `excludeSkills` and `ports` (an object, or `null` to ignore the file) do what the flags do. `claude-plugin-port/cli` exposes `main(argv, { host, program })`, which the three commands call with their host set.
+
+## Mistral Vibe
+
+Vibe 3.2 loads a Claude Code plugin as it is (it sees `.claude-plugin/plugin.json`), but it rewrites nothing in the skills' text: `${CLAUDE_SKILL_DIR}` stays unset, `CLAUDE.md` is never read, and the tools a skill names do not exist there. `--target vibe` writes a native package instead, which Vibe prefers over any foreign marker: `plugin.json` (Agent Plugins 1.0, with the `ai.mistral.vibe` extension for the display name), the converted skills (each answers to `/<plugin>:<skill>`), the scripts and templates, and `mcp.json` (stdio and streamable HTTP, `${PLUGIN_ROOT}` in place of `${CLAUDE_PLUGIN_ROOT}`; an `sse` server is left out and reported). It installs under `~/.vibe/plugins/<name>/`, or `--plugins-dir <project>/.vibe/plugins` for one trusted project. The anchors become the install path: Vibe has no variable for a skill's folder.
+
+**Hooks.** Vibe runs a native plugin's hooks from `ai.mistral.vibe/hooks.toml`. The port writes one entry per event and one adapter (`ai.mistral.vibe/claude-hooks.mjs`) that feeds the plugin's hooks what Claude Code feeds them and translates their answers: `PreToolUse` on `pre_tool` (shell commands started in the background, `process.start`, are matched as `Bash` too), `PostToolUse` on `post_tool`, `UserPromptSubmit` on `pre_agent`, `SessionStart` on `session_start`, `Stop` on `post_agent`, `SessionEnd` and `Notification` on theirs. Vibe has no `ask` decision: by default (`--ask-mode soft`) the call is denied once with the hook's reason and a request to ask the user, and the identical call passes if it comes back within ten minutes; `--ask-mode pass` lets it run. `PostToolUseFailure`, `PermissionRequest`, the subagent and compaction events have no counterpart and are reported.
+
+Checked against Vibe 3.2.1 without calling a model: the port of a real plugin loads in Vibe's own plugin inspector (`vibe.core.plugins.inspection.inspect_plugin`) as `agent_plugins_1_0`, every skill and both hooks listed, no diagnostic, and the adapter denies and asks when fed Vibe's own `pre_tool` payloads. Not checked: a real session.
 
 ## Limitations
 
