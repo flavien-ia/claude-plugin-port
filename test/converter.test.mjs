@@ -109,7 +109,7 @@ test("codex: builds a validator-shaped plugin with hooks carried verbatim", () =
   const script = read(root, "scripts", "hello.mjs");
   assert.ok(script.includes(`path.join(process.cwd(), "AGENTS.md")`));
   assert.ok(script.includes(`path.join(os.homedir(), ".codex", "AGENTS.md")`), "segment-built global path rewritten");
-  assert.equal(read(root, "templates", "note.txt"), read(FIXTURE, "templates", "note.txt"), "templates stay verbatim");
+  assert.equal(read(root, "templates", "note.txt"), read(FIXTURE, "templates", "note.txt").replace("${CLAUDE_PLUGIN_ROOT}", r), "in a template only the anchors move");
   assert.equal(read(root, ".mcp.json"), read(FIXTURE, ".mcp.json"));
   assert.deepEqual(JSON.parse(read(root, ".claude-plugin-to-codex.json")).renamedSkills, { _internal: "demo-plugin-internal" });
 
@@ -444,7 +444,7 @@ test("convertFiles: pure and binary-safe", () => {
   assert.equal(warnings.length, 0);
   assert.ok(Buffer.isBuffer(out.find((f) => f.path === "assets/logo.png").content));
   assert.ok(out.find((f) => f.path === "skills/hello/SKILL.md").content.includes('"/opt/x/scripts/hello.mjs"'));
-  assert.equal(out.find((f) => f.path === "templates/note.txt").content, files.find((f) => f.path === "templates/note.txt").content);
+  assert.equal(out.find((f) => f.path === "templates/note.txt").content, files.find((f) => f.path === "templates/note.txt").content.replace("${CLAUDE_PLUGIN_ROOT}", "/opt/x"));
 });
 
 test("convertFiles: settings given in memory, and unexpected frontmatter reported", () => {
@@ -929,5 +929,19 @@ test("hyperbd (local only): the subagent skills are rewritten for every host", {
     const out = run(["--source", HYPERBD, "--target", target, "--bundle", path.join(tmp(), "b"), "--dry-run"]);
     const line = out.split(/\r?\n/).find((l) => l.startsWith("- subagents:")) ?? "";
     for (const skill of ["bd-audit", "bd-couverture", "bd-dialogues", "bd-voix", "hyperbd-juge", "hyperbd-vision-qa"]) assert.ok(line.includes(skill), `${target}: ${skill}\n${line}`);
+  }
+});
+
+test("templates: anchors are rewritten, the rest is payload, a leftover is reported", () => {
+  const files = [
+    { path: ".claude-plugin/plugin.json", content: '{"name":"x","version":"1.0.0"}' },
+    { path: "skills/a/SKILL.md", content: "---\nname: a\ndescription: A skill.\n---\nRead the template.\n" },
+    { path: "templates/guide.md", content: 'node "${CLAUDE_SKILL_DIR}/../../scripts/go.mjs"\nnode "${CLAUDE_PLUGIN_ROOT}/scripts/go.mjs"\nWrite it to CLAUDE.md.\n' },
+    { path: "templates/lost.md", content: 'cat "${CLAUDE_SKILL_DIR}/notes.md"\n' },
+  ];
+  for (const target of ["codex", "opencode", "antigravity", "vibe"]) {
+    const res = convertFiles(files, { target, root: "/r", name: "x" });
+    assert.equal(res.files.find((f) => f.path === "templates/guide.md").content, 'node "/r/scripts/go.mjs"\nnode "/r/scripts/go.mjs"\nWrite it to CLAUDE.md.\n', target);
+    assert.deepEqual(res.warnings, ["templates/lost.md: residual ${CLAUDE_*} token"], target);
   }
 });

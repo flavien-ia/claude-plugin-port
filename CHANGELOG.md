@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Fix: path anchors in `templates/` are rewritten like those of skills and scripts (`${CLAUDE_SKILL_DIR}/../..` and `${CLAUDE_PLUGIN_ROOT}` become the install path). A template is often an instruction a skill reads, and it kept an anchor no other host knows, without a warning. An anchor left over there is now reported. The rest of a template stays as it is. Found with HyperBD 0.17.0.
+
 ## 0.7.0 - 2026-12-04
 
 - Mistral Vibe as a fourth target (`--target vibe`): a native Agent Plugins 1.0 package under `~/.vibe/plugins/<name>/` (`plugin.json`, converted skills, scripts, templates, `mcp.json` with `${PLUGIN_ROOT}`), `AGENTS.md` and `~/.vibe/AGENTS.md` as rules files, `ask_user_question`, subagents through `agents.spawn`, a bundle that unzips into `~/.vibe` and carries the installer, and the command `claude-plugin-to-vibe`. Hooks run through `ai.mistral.vibe/hooks.toml` and a generated adapter (PreToolUse, PostToolUse, UserPromptSubmit, SessionStart, Stop, SessionEnd, Notification); Vibe has no `ask`, so `--ask-mode soft` (default) denies once and lets the identical call through after the user agreed. Checked against Vibe 3.2.1 with its own plugin inspector and with its `pre_tool` payloads, not in a real session.
