@@ -231,6 +231,44 @@ test("ports.json: the plugin states its prefix and per-target exclusions once; f
   assert.ok(fs.existsSync(path.join(t, "flag", "plugins", "demo-plugin", "skills", "zz-internal")));
 });
 
+test("ports.json: hooks only the ports carry join the plugin's own, never Claude Code's", () => {
+  const t = tmp();
+  const source = path.join(t, "src");
+  fs.cpSync(FIXTURE, source, { recursive: true });
+  const own = JSON.parse(fs.readFileSync(path.join(source, "hooks", "hooks.json"), "utf8"));
+  const portOnly = { PreToolUse: [{ hooks: [{ type: "command", command: 'node "${CLAUDE_PLUGIN_ROOT}/scripts/port-only.mjs"', timeout: 30 }] }], Stop: [{ hooks: [{ type: "command", command: 'node "${CLAUDE_PLUGIN_ROOT}/scripts/port-only.mjs"' }] }] };
+  fs.writeFileSync(path.join(source, "ports.json"), JSON.stringify({ hooks: { hooks: portOnly } }));
+
+  // The source is left as it is: Claude Code reads it and never sees these.
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(source, "hooks", "hooks.json"), "utf8")), own);
+
+  run(["--source", source, "--target", "codex", "--bundle", path.join(t, "codex")]);
+  const ported = JSON.parse(fs.readFileSync(path.join(t, "codex", "plugins", "demo-plugin", "hooks", "hooks.json"), "utf8"));
+  const pre = ported.hooks.PreToolUse;
+  assert.equal(pre.length, own.hooks.PreToolUse.length + 1, "the plugin's own hooks, then the port's");
+  assert.deepEqual(pre.slice(0, own.hooks.PreToolUse.length), own.hooks.PreToolUse);
+  assert.match(JSON.stringify(pre.at(-1)), /port-only\.mjs/);
+  assert.ok(ported.hooks.Stop?.some((e) => JSON.stringify(e).includes("port-only.mjs")), "an event the plugin had none of gets the port's");
+
+  // Every host reads the same: the hooks it is planned with include the port's.
+  const files = [];
+  const walk = (abs, rel) => {
+    for (const ent of fs.readdirSync(abs, { withFileTypes: true })) {
+      const a = path.join(abs, ent.name);
+      const r = rel ? `${rel}/${ent.name}` : ent.name;
+      if (ent.isDirectory()) walk(a, r); else files.push({ path: r, content: fs.readFileSync(a, "utf8") });
+    }
+  };
+  walk(source, "");
+  const src = describeSource(files);
+  assert.match(JSON.stringify(src.hooks.hooks.PreToolUse), /port-only\.mjs/);
+  assert.equal(src.has.hooks, true);
+
+  // A shape that is not hooks/hooks.json's is refused, with the file named.
+  fs.writeFileSync(path.join(source, "ports.json"), JSON.stringify({ hooks: { PreToolUse: "node x.mjs" } }));
+  assert.throws(() => run(["--source", source, "--target", "codex", "--bundle", path.join(t, "bad")]), /ports\.json/);
+});
+
 // --------------------------------------------------------------- opencode
 
 test("opencode: install tree and a plugin that runs the hooks and injects mcp + permissions", async () => {

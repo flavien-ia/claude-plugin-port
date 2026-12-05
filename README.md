@@ -99,6 +99,7 @@ A plugin can state once what each of its ports needs, in a `ports.json` at its r
 - `internalPrefix`: what a leading `_` becomes (see above).
 - `exclude`: skills left out of the port, as one list for every target or as lists keyed by target. For a skill built on something the host does not have. Mentions of it left in other skills are reported, so their wording can say what to do when the skill is absent.
 - `keepSkillNames`: `true` keeps the original names.
+- `hooks`: hooks that only the ports carry, shaped like `hooks/hooks.json` (`{ "hooks": { "PreToolUse": [ { "matcher": "...", "hooks": [ ... ] } ] } }`). They are added after the plugin's own, in every port, and never in Claude Code, which reads `hooks/hooks.json` alone. For a hook that does on another host what Claude Code's own settings already do, and would only cost a process at every action there.
 
 Command-line flags win over the file: `--internal-prefix`, `--keep-skill-names`, `--exclude-skill <name>` (added to the file's list, repeatable) and `--ports <file>` (another settings file).
 
