@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.7.1 - 2026-12-05
 
 - Fix: path anchors in `templates/` are rewritten like those of skills and scripts (`${CLAUDE_SKILL_DIR}/../..` and `${CLAUDE_PLUGIN_ROOT}` become the install path). A template is often an instruction a skill reads, and it kept an anchor no other host knows, without a warning. An anchor left over there is now reported. The rest of a template stays as it is. Found with HyperBD 0.17.0.
 
