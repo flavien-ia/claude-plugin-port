@@ -99,13 +99,28 @@ A plugin can state once what each of its ports needs, in a `ports.json` at its r
 - `internalPrefix`: what a leading `_` becomes (see above).
 - `exclude`: skills left out of the port, as one list for every target or as lists keyed by target. For a skill built on something the host does not have. Mentions of it left in other skills are reported, so their wording can say what to do when the skill is absent.
 - `keepSkillNames`: `true` keeps the original names.
+- `verbatim`: files the port carries byte for byte, as paths relative to the plugin root (one ending with `/` is a folder). Nothing is rewritten in them and nothing is reported about them. For a plugin that builds other Claude Code plugins: what it writes into them (a hook line with `${CLAUDE_PLUGIN_ROOT}`, a blueprint, a text copied as it is) must reach them in Claude Code's own terms, whatever the host the plugin itself runs in.
+- `excludeHooks`: hooks left out of the port, as one list for every target or as lists keyed by target. Each entry is a piece of text; a command hook whose command holds it is not ported. For a hook that only makes sense in Claude Code, typically a line written for a POSIX shell (`node -e '...' 2>/dev/null || echo "..."`): the hosts that run hooks through `cmd.exe` on Windows misread it, and its fallback then speaks at every session.
 - `hooks`: hooks that only the ports carry, shaped like `hooks/hooks.json` (`{ "hooks": { "PreToolUse": [ { "matcher": "...", "hooks": [ ... ] } ] } }`). They are added after the plugin's own, in every port, and never in Claude Code, which reads `hooks/hooks.json` alone. For a hook that does on another host what Claude Code's own settings already do, and would only cost a process at every action there.
 
 Command-line flags win over the file: `--internal-prefix`, `--keep-skill-names`, `--exclude-skill <name>` (added to the file's list, repeatable) and `--ports <file>` (another settings file).
 
 ### A text per host
 
-When a skill works differently on one host, give it a variant next to its `SKILL.md`: `SKILL.codex.md` replaces `SKILL.md` in the Codex port, `SKILL.opencode.md` in the OpenCode port, `SKILL.antigravity.md` in the Antigravity port. Any `<file>.<host>.md` inside a skill folder works the same way. The variant goes through the same rewrites, and no variant file ships in any port. Claude Code reads `SKILL.md` only.
+When a skill works differently on one host, give it a variant next to its `SKILL.md`: `SKILL.codex.md` replaces `SKILL.md` in the Codex port, `SKILL.opencode.md` in the OpenCode port, `SKILL.antigravity.md` in the Antigravity port, `SKILL.vibe.md` in the Mistral Vibe port. Any `<file>.<host>.md` inside a skill folder works the same way. The variant goes through the same rewrites, and no variant file ships in any port. Claude Code reads `SKILL.md` only.
+
+### One text for every port
+
+Some things differ between Claude Code and all the other hosts at once, the update of the plugin first of all. `SKILL.port.md` (any `<file>.port.md` inside a skill folder) replaces `<file>.md` in every port; a host's own variant, when there is one, wins over it. So that the same text is right everywhere, it may use the words the engine knows for each host:
+
+| In the text | Codex | OpenCode | Antigravity | Mistral Vibe |
+|---|---|---|---|---|
+| `{{port.host}}` | Codex | OpenCode | Antigravity | Mistral Vibe |
+| `{{port.target}}` | `codex` | `opencode` | `antigravity` | `vibe` |
+| `{{port.unzipInto}}` | the home folder | `~/.config/opencode` | `~/.gemini/config` | `~/.vibe` |
+| `{{port.reload}}` | Start a new Codex thread so it loads the new version (the Codex desktop app asks for a restart). | Start a new OpenCode session so it loads the new version. | Quit Antigravity completely and open it again so it loads the new version. | Type /reload-plugins in Vibe, or start a new session, so it loads the new version. |
+
+They are filled in every Markdown file of a skill folder; a word the engine does not know is left as written. The installer a bundle carries says the same `reload` sentence in its answer (`next`).
 
 ## Bundles
 
@@ -116,7 +131,7 @@ When a skill works differently on one host, give it a variant next to its `SKILL
 | codex | the home folder | `plugins/<name>/` (the plugin) and `.agents/plugins/marketplace.json` (a personal marketplace listing it; keep yours and add the entry if you already have one). Then install it from Codex's plugin browser, or `codex plugin add <name>@personal`. |
 | opencode | `~/.config/opencode` | `skills/<name>/` (the plugin) and `plugins/<name>-guard.js` (hooks, MCP servers and permission rules, root resolved from the home folder when it loads). Start a new session. |
 | antigravity | `~/.gemini/config` | `plugins/<name>/` (the plugin, with `plugin.json`, `hooks.json` and `mcp_config.json`). Quit Antigravity and open it again: it discovers a new plugin folder only at startup. |
-| vibe | `~/.vibe` | `plugins/<name>/` (the plugin, a native Agent Plugins 1.0 package with `plugin.json`, `mcp.json` and `ai.mistral.vibe/hooks.toml`). Type `/reload` in Vibe: no restart needed. |
+| vibe | `~/.vibe` | `plugins/<name>/` (the plugin, a native Agent Plugins 1.0 package with `plugin.json`, `mcp.json` and `ai.mistral.vibe/hooks.toml`). Type `/reload-plugins` in Vibe, or start a new session: no restart needed. |
 
 Bundles use `AGENTS.md` and `--ask-mode pass` when a permission fragment exists.
 
@@ -133,6 +148,23 @@ node <unpacked>/plugins/<name>/.claude-plugin-to-codex.install.mjs --from <unpac
 It moves the installed copy to `~/.claude-plugin-to-codex/backups/` (outside the folders the host scans, so the old skills are never loaded twice; the last three are kept), puts the new copy in its place, and brings the old one back if any step fails. On Codex it keeps the plugin's entry in `~/.agents/plugins/marketplace.json` without touching the other entries, then runs `codex plugin add <name>@<marketplace>` so Codex's cache follows (`--no-refresh` to skip). On OpenCode it replaces the generated plugin along with the skills. On Antigravity, which holds a running plugin's folder open (Windows then refuses to move it), it copies the installed version to the backup and updates the folder in place instead, copying the backup back if a step fails. It prints one JSON line; start a new thread or session afterwards (restart Antigravity). A plugin's own update command can do the same: download the bundle, unpack it, run the installer.
 
 The marker each port carries (`.claude-plugin-to-codex.json`, with `target`, `sourceVersion` and `generator`), the installer's file name and the backups folder keep the engine's historical name: installed ports and update flows rely on them.
+
+### How each host updates a plugin
+
+None of the four hosts updates a plugin laid out as files the way Claude Code updates one from a marketplace. What each one does, read in the tools installed on one machine and in their documentation on 2026-12-08, without a real session unless said:
+
+| | Codex (CLI 0.160) | OpenCode (1.18.34) | Antigravity (`agy` 1.5.25) | Mistral Vibe (3.2.1) |
+|---|---|---|---|---|
+| Where the plugin lives | the folder the marketplace entry names (`~/plugins/<name>`), and a copy Codex loads instead: `~/.codex/plugins/cache/<marketplace>/<name>/<version>/` | `~/.config/opencode/skills/<name>/` and `~/.config/opencode/plugins/<name>-guard.js` | `~/.gemini/config/plugins/<name>/` | `~/.vibe/plugins/<name>/` (a trusted project's `.vibe/plugins/` wins) |
+| An update command | none (`codex plugin add`, `list`, `remove`; `marketplace upgrade` refreshes Git marketplaces only) | none for files (its `plugin` command and its automatic update are for npm packages) | none (`agy plugin install` refuses a plugin already installed) | none: a plugin is a folder |
+| What an update is | replace the folder, then reinstall so the cache follows (`remove`, then `add`) | replace the files | replace the files in place (a running plugin's folder is held open) | replace the folder |
+| What the installer does | swaps the folder, keeps the marketplace entry, runs `codex plugin add <name>@<marketplace>` | swaps the skills folder and the generated plugin | copies the installed version to the backup, updates in place | swaps the folder |
+| The version | the manifest's carries the build time, so the cache key changes at each bundle | not read | shown to the user; raise it at each release | shown in `/plugins` only |
+| Loading the new version | a new thread (the desktop app asks for a restart) | a new session | quit and open again | `/reload-plugins`, or a new session (`/reload` reloads configuration and skills, not plugins) |
+
+So one update flow serves the four hosts, and a plugin writes it once (a `SKILL.port.md`, see above): say the version that runs (`.claude-plugin/plugin.json` in the plugin folder, and the port's marker for the host it was built for), get the newer bundle made for that same host, check it (a fingerprint, a signature: the engine does not sign), unpack it anywhere, run the installer it carries, then say `{{port.reload}}`. The installer refuses nothing about where the bundle comes from: checking it is the plugin's job, before the installer runs.
+
+Not checked on a real machine: the reload step of each host after an update, and Vibe's most of all.
 
 ## As a library
 
@@ -159,6 +191,7 @@ Checked against Vibe 3.2.1 without calling a model: the port of a real plugin lo
 
 - Skills that spell out Claude Code specifics beyond what is rewritten (settings files, slash-command menus) keep saying them; read the port once, and write a host variant where the difference matters.
 - A skill name assembled at run time (`"_" + name`) is not seen by the rename.
+- Codex runs `hooks/hooks.json` itself, and ignores an `ask` decision: the hook run is marked failed and the action goes on (`unsupported_permission_decision_fails_open` in its source). A hook that must stop an action on Codex has to deny. It also changes files through one tool, `apply_patch`, whose hook receives the whole patch (`tool_input.command`), not a path and a content: a hook written for `Write` and `Edit` sees nothing there unless it reads the patch. On Windows Codex runs hook commands through `cmd.exe /C`; the port gives a `commandWindows` form to the commands ending with `; exit N`, which `cmd.exe` cannot start, and nothing else is translated: a command written for a POSIX shell beyond that needs its own `commandWindows`, or `excludeHooks`.
 - Hook events without a counterpart are left out and reported: `PostToolUseFailure` and `Notification` on Codex (which runs the others itself), `PostToolUseFailure` and `PostCompact` on OpenCode, `PermissionRequest`, `PreCompact`, `PostCompact`, `SessionEnd` and `Notification` on Antigravity. On OpenCode a `SubagentStop` block does not keep the subagent going, and `UserPromptSubmit` blocks by throwing from `chat.message`.
 - The events beyond `PreToolUse` follow each host's documentation and schemas (Codex's hooks page, OpenCode's plugin SDK, the hooks guide and schema shipped in `agy` 1.5.9); they are tested against fixtures, not yet on a real machine.
 - A subagent request is recognised by its words (`subagent`, `sub-agent`, `sous-agent`, the Agent or Task tool, `subagent_type`); a skill that describes one otherwise gets no note. Antigravity's `self` type and argument names come from the `agy` binary, not from published documentation.

@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+Found while porting a plugin that builds other Claude Code plugins (Harness Creator), whose guards were replayed with what each host really sends them.
+
+- `ports.json`: `verbatim`, the files and folders a port carries byte for byte. A plugin that builds other Claude Code plugins writes Claude Code's anchors into them on purpose; the engine rewrote those like any other.
+- `ports.json`: `excludeHooks`, the hooks a port leaves out (every target, or keyed by target), named by a piece of their command. For a line written for a POSIX shell: run through `cmd.exe`, `node -e '...' 2>/dev/null || echo "..."` printed its fallback at every session on OpenCode, Antigravity and Vibe.
+- Codex: hook commands ending with `; exit N` get a `commandWindows` form (`... & exit /b N`). Codex runs `hooks/hooks.json` itself, through `cmd.exe` on Windows, where such a command never starts: every hook of the plugin failed open, in silence. The 0.7.0 fix covered the generated adapters only.
+- `SKILL.port.md` (any `<file>.port.md` in a skill folder): one text for every port, a host's own variant winning over it, with `{{port.host}}`, `{{port.target}}`, `{{port.unzipInto}}` and `{{port.reload}}` filled in for each host. For an update skill written once.
+- Fix (Mistral Vibe): plugins are reloaded by `/reload-plugins` or a new session; `/reload` reloads configuration and skills from disk, not plugins. The installer's answer, the CLI and the READMEs said `/reload`.
+- README: "How each host updates a plugin" (where it lives, what an update is, what the installer does, how the new version is loaded), and what Codex does with an `ask` decision and with `apply_patch`.
+- `describeSource(files, { target })`: with a target, the hooks are those of that port.
+
 ## 0.7.1 - 2026-12-05
 
 - Fix: path anchors in `templates/` are rewritten like those of skills and scripts (`${CLAUDE_SKILL_DIR}/../..` and `${CLAUDE_PLUGIN_ROOT}` become the install path). A template is often an instruction a skill reads, and it kept an anchor no other host knows, without a warning. An anchor left over there is now reported. The rest of a template stays as it is. Found with HyperBD 0.17.0.

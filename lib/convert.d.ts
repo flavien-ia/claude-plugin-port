@@ -15,6 +15,12 @@ export interface PortsConfig {
   keepSkillNames?: boolean;
   /** Skills left out of the port: one list for every target, or lists keyed by target. */
   exclude?: string[] | Partial<Record<Target, string[]>>;
+  /** Files carried byte for byte: paths relative to the plugin root, a folder ends with "/". */
+  verbatim?: string[];
+  /** Hooks left out of the port: a command hook whose command holds one of these texts is not ported. */
+  excludeHooks?: string[] | Partial<Record<Target, string[]>>;
+  /** Hooks only the ports carry, shaped like hooks/hooks.json. */
+  hooks?: Record<string, unknown>;
 }
 
 export interface ConvertOptions {
@@ -83,7 +89,8 @@ export const PORTS_FILE: string;
 export const STRICT_SKILL_NAME: RegExp;
 export function planSkillNames(skillNames: string[], options: { prefix: string }): Map<string, string>;
 export function convertFiles(files: PluginFile[], options: ConvertOptions): ConvertResult;
-export function describeSource(files: PluginFile[]): SourceInfo;
+/** With a target, the hooks are those of that port (ports.json "excludeHooks" applied). */
+export function describeSource(files: PluginFile[], options?: { target?: Target }): SourceInfo;
 export function preToolUseHooks(hooks: unknown): PreToolUseHook[];
 export function codexManifest(
   src: SourceInfo,

@@ -6,7 +6,7 @@ Ports a [Claude Code](https://docs.anthropic.com/en/docs/claude-code) plugin to 
 npx claude-plugin-to-vibe --source ./my-plugin
 ```
 
-Then type `/reload` in Vibe: the plugin is there, and each skill answers to `/<plugin>:<skill>`.
+Then type `/reload-plugins` in Vibe (or start a new session): the plugin is there, and each skill answers to `/<plugin>:<skill>`.
 
 Vibe loads a Claude Code plugin as it is, but it rewrites nothing in the skills' text: `${CLAUDE_SKILL_DIR}` stays unset, `CLAUDE.md` is never read, the tools a skill names do not exist there, and the plugin's hooks do not run. This command writes a native package instead, which Vibe prefers:
 
@@ -29,7 +29,7 @@ The adapter feeds the plugin's hooks what Claude Code feeds them and translates 
 
 ```
 --plugins-dir <dir>   where to install (default: ~/.vibe/plugins; <project>/.vibe/plugins for one trusted project)
---bundle <dir>        write a portable bundle instead: unzip it into ~/.vibe, then /reload
+--bundle <dir>        write a portable bundle instead: unzip it into ~/.vibe, then /reload-plugins
 --ask-mode <m>        soft (default) | pass
 --exclude-skill <n>   leave a skill out (repeatable); a plugin states it once in its ports.json
 --dry-run             preview, no writes

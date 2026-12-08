@@ -958,7 +958,7 @@ test("vibe: the bundle unzips into ~/.vibe and its installer updates the plugin"
   assert.equal(b.code, 0, JSON.stringify(b.out));
   assert.equal(b.out.previousVersion, "1.0.0");
   assert.equal(b.out.version, "1.1.0");
-  assert.ok(b.out.next.includes("/reload"), b.out.next);
+  assert.ok(b.out.next.includes("/reload-plugins"), b.out.next);
 });
 
 const HYPERBD = "C:/DEV/hyperbd";
@@ -982,4 +982,127 @@ test("templates: anchors are rewritten, the rest is payload, a leftover is repor
     assert.equal(res.files.find((f) => f.path === "templates/guide.md").content, 'node "/r/scripts/go.mjs"\nnode "/r/scripts/go.mjs"\nWrite it to CLAUDE.md.\n', target);
     assert.deepEqual(res.warnings, ["templates/lost.md: residual ${CLAUDE_*} token"], target);
   }
+});
+
+// ---------------------------------------------- what a port carries as it is
+
+const plugin = (extra) => [
+  { path: ".claude-plugin/plugin.json", content: '{"name":"maker","version":"1.0.0"}' },
+  { path: "skills/a/SKILL.md", content: "---\nname: a\ndescription: A skill.\n---\nRun it.\n" },
+  ...extra,
+];
+const TARGETS_ALL = ["codex", "opencode", "antigravity", "vibe"];
+
+test("ports.json: verbatim files and folders reach the port byte for byte", () => {
+  const payload = 'export const LINE = \'node "${CLAUDE_PLUGIN_ROOT}/hooks/guard.mjs"\';\n// goes into the CLAUDE.md of what this plugin builds, next to _helper\n';
+  const files = plugin([
+    { path: "ports.json", content: JSON.stringify({ verbatim: ["scripts/for-built-plugins.mjs", "./blueprint/"] }) },
+    { path: "skills/_helper/SKILL.md", content: "---\nname: _helper\ndescription: Internal.\n---\nHelp.\n" },
+    { path: "scripts/for-built-plugins.mjs", content: payload },
+    { path: "scripts/own.mjs", content: payload },
+    { path: "blueprint/skills/start/SKILL.md", content: 'H="${CLAUDE_SKILL_DIR}/../.."\n' },
+  ]);
+  for (const target of TARGETS_ALL) {
+    const res = convertFiles(files, { target, root: "/r", name: "maker" });
+    const get = (rel) => res.files.find((f) => f.path === rel)?.content;
+    assert.equal(get("scripts/for-built-plugins.mjs"), payload, `${target}: a verbatim file is not rewritten`);
+    assert.equal(get("blueprint/skills/start/SKILL.md"), 'H="${CLAUDE_SKILL_DIR}/../.."\n', `${target}: nor a file of a verbatim folder`);
+    assert.ok(get("scripts/own.mjs").includes('node "/r/hooks/guard.mjs"') && get("scripts/own.mjs").includes("AGENTS.md") && get("scripts/own.mjs").includes("maker-helper"), `${target}: the plugin's own scripts still are`);
+    assert.deepEqual(res.warnings, [], `${target}: nothing is reported about a verbatim file`);
+  }
+  assert.throws(() => convertFiles(plugin([{ path: "ports.json", content: '{"verbatim":"scripts/x.mjs"}' }]), { target: "codex", root: "/r", name: "maker" }), /ports\.json: "verbatim"/);
+});
+
+const HOOKS = {
+  hooks: {
+    SessionStart: [{ hooks: [{ type: "command", command: "node -e 'process.exit(0)' 2>/dev/null || echo \"Node is missing\"", timeout: 10 }] }],
+    PreToolUse: [
+      { matcher: "Bash", hooks: [{ type: "command", command: 'node "${CLAUDE_PLUGIN_ROOT}/hooks/guard.mjs"; exit 0', timeout: 10 }, { type: "command", command: 'node "${CLAUDE_PLUGIN_ROOT}/hooks/plain.mjs"' }] },
+      { matcher: "Write", hooks: [{ type: "command", command: "node own.mjs; exit 3", commandWindows: "node own-windows.mjs" }] },
+    ],
+  },
+};
+
+test("ports.json: excludeHooks leaves a hook out of the ports, for every host or for some", () => {
+  const withPorts = (ports) => plugin([
+    { path: "hooks/hooks.json", content: JSON.stringify(HOOKS) },
+    { path: "hooks/guard.mjs", content: "process.exit(0);\n" },
+    { path: "ports.json", content: JSON.stringify(ports) },
+  ]);
+  // Every host: the POSIX line is gone, the event with it, the other hooks stay.
+  for (const target of TARGETS_ALL) {
+    const files = withPorts({ excludeHooks: ["|| echo"] });
+    const src = describeSource(files, { target });
+    assert.equal(src.hooks.hooks.SessionStart, undefined, `${target}: the event is left out with its only hook`);
+    assert.equal(src.hooks.hooks.PreToolUse.length, 2, target);
+    const bundle = buildBundle(files, { target });
+    assert.ok(!bundle.files.some((f) => typeof f.content === "string" && f.content.includes("Node is missing")), `${target}: no file of the port carries the line`);
+  }
+  // Without a target (Claude Code's own view of the plugin), nothing is left out.
+  assert.ok(describeSource(withPorts({ excludeHooks: ["|| echo"] })).hooks.hooks.SessionStart);
+  // Keyed by target.
+  const keyed = withPorts({ excludeHooks: { antigravity: ["|| echo"] } });
+  assert.equal(describeSource(keyed, { target: "antigravity" }).hooks.hooks.SessionStart, undefined);
+  assert.ok(describeSource(keyed, { target: "codex" }).hooks.hooks.SessionStart);
+  assert.throws(() => describeSource(withPorts({ excludeHooks: [42] }), { target: "codex" }), /ports\.json: "excludeHooks"/);
+});
+
+test("codex: a hook command ending with '; exit N' gets its cmd.exe form (commandWindows)", () => {
+  const files = plugin([{ path: "hooks/hooks.json", content: JSON.stringify(HOOKS) }, { path: "hooks/guard.mjs", content: "process.exit(0);\n" }]);
+  const codex = JSON.parse(convertFiles(files, { target: "codex", root: "/r", name: "maker" }).files.find((f) => f.path === "hooks/hooks.json").content);
+  const [guard, plain] = codex.hooks.PreToolUse[0].hooks;
+  assert.equal(guard.command, 'node "${CLAUDE_PLUGIN_ROOT}/hooks/guard.mjs"; exit 0', "the POSIX form is kept: Codex reads it everywhere else");
+  assert.equal(guard.commandWindows, 'node "${CLAUDE_PLUGIN_ROOT}/hooks/guard.mjs" & exit /b 0');
+  assert.equal(plain.commandWindows, undefined, "a command without the tail runs as it is in cmd.exe");
+  assert.equal(codex.hooks.PreToolUse[1].hooks[0].commandWindows, "node own-windows.mjs", "a hook that states its own Windows form keeps it");
+  // OpenCode keeps the file as the plugin wrote it: its generated plugin applies the tail itself.
+  const oc = convertFiles(files, { target: "opencode", root: "/r", name: "maker" }).files.find((f) => f.path === "hooks/hooks.json").content;
+  assert.equal(oc, JSON.stringify(HOOKS), "untouched outside Codex");
+  if (process.platform === "win32") {
+    // In the real cmd.exe: the POSIX tail kills the hook, the Windows form runs it and exits 0 without Node.
+    const dir = tmp();
+    fs.writeFileSync(path.join(dir, "guard.mjs"), 'process.stdout.write("ran");\n');
+    const cmd = (line) => {
+      try {
+        return { out: execFileSync(process.env.COMSPEC || "cmd.exe", ["/C", `"${line}"`], { encoding: "utf8", windowsVerbatimArguments: true, stdio: ["ignore", "pipe", "ignore"] }), code: 0 };
+      } catch (e) {
+        return { out: String(e.stdout ?? ""), code: e.status };
+      }
+    };
+    const script = path.join(dir, "guard.mjs");
+    assert.notEqual(cmd(`node "${script}"; exit 0`).out, "ran", "cmd.exe glues the ';' to the path: the hook never starts");
+    assert.deepEqual(cmd(`node "${script}" & exit /b 0`), { out: "ran", code: 0 });
+    assert.equal(cmd(`no-such-node "${script}" & exit /b 0`).code, 0, "and a hook that cannot start still exits 0");
+  }
+});
+
+test("SKILL.port.md: one text for every port, with the host's own words filled in", () => {
+  const files = plugin([
+    { path: "skills/update/SKILL.md", content: "---\nname: update\ndescription: Updates the plugin in Claude Code.\n---\nOpen the plugins screen of Claude Code.\n" },
+    { path: "skills/update/SKILL.port.md", content: "---\nname: update\ndescription: Updates the plugin in {{port.host}}.\n---\nTake the {{port.target}} archive, unpack it into {{port.unzipInto}}. {{port.reload}} {{port.unknown}}\n" },
+    { path: "skills/update/DOC.fr.port.md", content: "Pour {{port.host}}.\n" },
+    { path: "skills/update/DOC.fr.md", content: "Pour Claude Code.\n" },
+    { path: "skills/update/SKILL.vibe.md", content: "---\nname: update\ndescription: Vibe has its own text.\n---\nOnly Vibe reads this.\n" },
+  ]);
+  const of = (target) => {
+    const res = convertFiles(files, { target, root: "/r", name: "maker" });
+    assert.ok(!res.files.some((f) => /\.(port|codex|opencode|antigravity|vibe)\.md$/.test(f.path)), `${target}: no variant file ships`);
+    return (rel) => res.files.find((f) => f.path === rel).content;
+  };
+  const codex = of("codex");
+  assert.match(codex("skills/update/SKILL.md"), /description: Updates the plugin in Codex\./);
+  assert.match(codex("skills/update/SKILL.md"), /Take the codex archive, unpack it into the home folder\. Start a new Codex thread/);
+  assert.match(codex("skills/update/SKILL.md"), /\{\{port\.unknown\}\}/, "a word the engine does not know is left as written");
+  assert.equal(codex("skills/update/DOC.fr.md"), "Pour Codex.\n", "any file of a skill folder has its port text");
+  assert.match(of("antigravity")("skills/update/SKILL.md"), /Quit Antigravity completely and open it again/);
+  assert.match(of("opencode")("skills/update/SKILL.md"), /unpack it into ~\/\.config\/opencode\. Start a new OpenCode session/);
+  assert.match(of("vibe")("skills/update/SKILL.md"), /Only Vibe reads this\./, "a host's own variant wins over the port's");
+  assert.equal(of("vibe")("skills/update/DOC.fr.md"), "Pour Mistral Vibe.\n");
+});
+
+test("vibe: plugins are reloaded by /reload-plugins, not /reload", () => {
+  const res = convertFiles(plugin([{ path: "skills/a/SKILL.port.md", content: "---\nname: a\ndescription: A skill.\n---\n{{port.reload}}\n" }]), { target: "vibe", root: "/r", name: "maker" });
+  assert.match(res.files.find((f) => f.path === "skills/a/SKILL.md").content, /Type \/reload-plugins in Vibe, or start a new session/);
+  const installer = buildBundle(plugin([]), { target: "vibe" }).files.find((f) => f.path.endsWith(INSTALLER_FILE)).content;
+  assert.ok(installer.includes("/reload-plugins") && !/\/reload(?!-plugins)/.test(installer), "the installer says the same");
 });
