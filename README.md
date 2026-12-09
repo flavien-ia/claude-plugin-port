@@ -135,6 +135,18 @@ They are filled in every Markdown file of a skill folder; a word the engine does
 
 Bundles use `AGENTS.md` and `--ask-mode pass` when a permission fragment exists.
 
+### What an `ask` decision becomes on OpenCode
+
+A Claude Code hook that answers `ask` opens a confirmation there. OpenCode's plugin hooks cannot open one; its own permission rules can. Three modes (`--ask-mode`, or `askMode` in the API):
+
+| Mode | What happens to an `ask` | When to choose it |
+|---|---|---|
+| `soft` (default without a permission fragment) | The call is refused once with the reason and a request to ask the user; the identical command passes on its next attempt in the same session. Nothing keeps the model from trying again by itself: it slows down and tells, it does not guarantee an agreement. | No fragment. |
+| `pass` (default with a fragment) | Left to OpenCode's rules, whatever they catch. A command the hook asks for and no rule matches runs without a question. | The fragment mirrors every `ask` of the hooks. |
+| `mirror` | Left to OpenCode when its rules, as merged when the plugin loaded (the user's own included), ask for that very command: OpenCode opens its confirmation. Any other call is treated as `soft`. | The fragment mirrors what it can; the hooks' patterns are finer. |
+
+`mirror` answers "OpenCode asks" only for a plain command. Measured on OpenCode 1.18.34 with `opencode debug agent build --tool bash --params '{"command": "..."}'`, which applies the rules without a model: `*` is any run of characters anywhere in a pattern; a pattern ending in ` *` also matches the command without arguments; the last matching rule wins; a compound command is matched one simple command at a time, including inside `$(...)`, backticks, braces, `if` and loops. It does not see through a variable set in front of a command (`FOO=1 git push`), a word in quotes (`git "push"`), `env`, `time`, `bash -c "..."`, nor a doubled space against a single one. For all of those, and for anything with quotes, `$`, a backslash, a backtick or a here-document, `mirror` falls back to `soft`.
+
 ### Updating from a newer bundle
 
 Every bundle carries a standalone installer at the root of its plugin folder, `.claude-plugin-to-codex.install.mjs`, so a converted plugin can update itself from inside the host with nothing but Node. Unpack the newer bundle anywhere, then run the installer it contains:

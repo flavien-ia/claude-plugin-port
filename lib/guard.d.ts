@@ -5,7 +5,7 @@ export interface GuardOptions {
   root: { kind: "absolute"; path: string } | { kind: "home"; rel: string };
   /** The plugin's hooks.json (every event), or a list of PreToolUse hooks. */
   hooks: unknown | PreToolUseHook[];
-  askMode: "soft" | "pass";
+  askMode: "soft" | "pass" | "mirror";
   mcp?: Record<string, unknown>;
   permission?: Record<string, unknown> | null;
   generator: string;

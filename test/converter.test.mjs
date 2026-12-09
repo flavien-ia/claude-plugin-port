@@ -344,6 +344,52 @@ test("opencode: soft ask mode blocks once, then lets the identical command throu
   await assert.rejects(call("s2", "git push"), /A push publishes/); // another session asks again
 });
 
+test("opencode: mirror ask mode leaves the ask to OpenCode where its rules ask, and blocks once elsewhere", async () => {
+  const dir = tmp();
+  fs.mkdirSync(path.join(dir, "hooks"), { recursive: true });
+  // A hook whose pattern is wider than any wildcard: it asks wherever the word appears.
+  fs.writeFileSync(path.join(dir, "hooks", "ask.mjs"), 'let raw="";process.stdin.on("data",(c)=>(raw+=c)).on("end",()=>{const c=JSON.parse(raw||"{}")?.tool_input?.command??"";if(/push/i.test(c))process.stdout.write(JSON.stringify({hookSpecificOutput:{hookEventName:"PreToolUse",permissionDecision:"ask",permissionDecisionReason:"A push publishes."}}));});\n');
+  const render = (file) => fs.writeFileSync(file, renderGuardPlugin({ name: "mirror-plugin", root: { kind: "absolute", path: fwd(dir) }, hooks: [{ matcher: "Bash", command: 'node "${CLAUDE_PLUGIN_ROOT}/hooks/ask.mjs"', timeout: 20 }], askMode: "mirror", permission: { bash: { "git* push *": "ask", "git* push *--dry-run*": "allow" } }, generator: "test" }));
+  const file = path.join(dir, "mirror-guard.js");
+  render(file);
+  assert.ok(read(file).includes('const ASK_MODE = "mirror";'));
+  const hooks = await loadGuard(file, "mirror");
+  let n = 0;
+  const call = (h, command) => h["tool.execute.before"]({ tool: "bash", sessionID: `s${(n += 1)}`, callID: "c" }, { args: { command } });
+  // Before the configuration is merged, nothing is known of OpenCode's rules: the hook's own ask applies.
+  await assert.rejects(call(hooks, "git push origin main"), /A push publishes\.[\s\S]*explicit confirmation/);
+  const cfg = { permission: { bash: "allow" } };
+  await hooks.config(cfg);
+  assert.deepEqual(cfg.permission.bash, { "*": "allow", "git* push *": "ask", "git* push *--dry-run*": "allow" });
+  // OpenCode asks for these itself: nothing is blocked here.
+  for (const c of ["git push origin main", "git push", "git -C repo push origin main", "cd repo && git push origin main", "git status; git push origin main", "echo done | git push origin main"]) await call(hooks, c);
+  // OpenCode would not ask for these (measured on 1.18.34), or the reading is unsure: blocked once, as in soft mode.
+  for (const c of [
+    "FOO=1 git push origin main",
+    'git "push" origin main',
+    "env git push origin main",
+    "time git push origin main",
+    'bash -c "true; git push origin main"',
+    "bash <<EOF\ngit push origin main\nEOF",
+    "echo $(git push origin main)",
+    "git push --dry-run origin main", // a later rule of the plugin allows it: OpenCode stays silent
+    "GIT PUSH origin main", // the two readings of the case disagree
+    "pusher --all", // the hook asks, no rule matches
+  ]) await assert.rejects(call(hooks, c), /explicit confirmation/, c);
+  // Blocked once, then the identical command passes in the same session.
+  const again = (command) => hooks["tool.execute.before"]({ tool: "bash", sessionID: "same", callID: "c" }, { args: { command } });
+  await assert.rejects(again("env git push origin main"), /explicit confirmation/);
+  await again("env git push origin main");
+  // A rule the user wrote for the same pattern wins: OpenCode will not ask, so the hook does.
+  const other = path.join(dir, "mirror-user-guard.js");
+  render(other);
+  const mine = await loadGuard(other, "mirror-user");
+  await mine.config({ permission: { bash: { "git* push *": "allow" } } });
+  await assert.rejects(call(mine, "git push origin main"), /explicit confirmation/);
+  // A file tool has no shell rule to mirror: nothing changes for it.
+  await hooks["tool.execute.before"]({ tool: "read", sessionID: "s", callID: "c" }, { args: { filePath: "x" } });
+});
+
 test("opencode: --rules-file claude keeps CLAUDE.md everywhere; --out must not be the config dir", () => {
   const t = tmp();
   const cfgDir = path.join(t, "oc");

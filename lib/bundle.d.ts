@@ -11,7 +11,7 @@ export interface BundleOptions {
   shortDescriptions?: boolean;
   rebrand?: boolean;
   /** What the OpenCode plugin does with an `ask` decision (default: pass when a permission fragment exists, soft otherwise). */
-  askMode?: "soft" | "pass";
+  askMode?: "soft" | "pass" | "mirror";
   /** An extra file dropped at the bundle root, typically an install notice. */
   install?: { path: string; content: string };
   /** What a leading "_" in a skill name becomes. Wins over ports.json. */

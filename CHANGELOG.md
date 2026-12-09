@@ -11,6 +11,9 @@ Found while porting a plugin that builds other Claude Code plugins (Harness Crea
 - Fix (Mistral Vibe): plugins are reloaded by `/reload-plugins` or a new session; `/reload` reloads configuration and skills from disk, not plugins. The installer's answer, the CLI and the READMEs said `/reload`.
 - README: "How each host updates a plugin" (where it lives, what an update is, what the installer does, how the new version is loaded), and what Codex does with an `ask` decision and with `apply_patch`.
 - `describeSource(files, { target })`: with a target, the hooks are those of that port.
+- OpenCode: `--ask-mode mirror` (`askMode: "mirror"`). An `ask` decision is left to OpenCode where its own permission rules ask for that very command, so that OpenCode opens a real confirmation, and is treated as `soft` everywhere else. `pass` left a hole wherever a hook's pattern was finer than the fragment's wildcards; `soft` never opens a confirmation. How OpenCode matches a command against a pattern was measured on 1.18.34 (README, "What an `ask` decision becomes on OpenCode").
+- Mistral Vibe: an ask mode the adapter does not know is treated as `soft`, not as `pass` (a bundle built with `askMode: "mirror"` for OpenCode shares its options with the other targets).
+- OpenCode: an ask mode the guard does not know is treated as `soft` too.
 
 ## 0.7.1 - 2026-12-05
 
