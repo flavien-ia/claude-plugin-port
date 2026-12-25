@@ -1152,3 +1152,13 @@ test("vibe: plugins are reloaded by /reload-plugins, not /reload", () => {
   const installer = buildBundle(plugin([]), { target: "vibe" }).files.find((f) => f.path.endsWith(INSTALLER_FILE)).content;
   assert.ok(installer.includes("/reload-plugins") && !/\/reload(?!-plugins)/.test(installer), "the installer says the same");
 });
+
+test("codex: an MCP server that lives in the plugin starts from the plugin's folder", () => {
+  const own = { mcpServers: { brain: { type: "stdio", command: "node", args: ["${CLAUDE_PLUGIN_ROOT}/scripts/mcp.mjs"] } } };
+  const files = [
+    { path: ".claude-plugin/plugin.json", content: JSON.stringify({ name: "demo", version: "1.0.0" }) },
+    { path: ".mcp.json", content: JSON.stringify(own) },
+  ];
+  const out = buildBundle(files, { target: "codex" }).files.find((f) => f.path.endsWith(".mcp.json"));
+  assert.deepEqual(JSON.parse(out.content).mcpServers.brain, { type: "stdio", command: "node", args: ["./scripts/mcp.mjs"], cwd: "." });
+});
