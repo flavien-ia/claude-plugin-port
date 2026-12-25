@@ -1162,3 +1162,16 @@ test("codex: an MCP server that lives in the plugin starts from the plugin's fol
   const out = buildBundle(files, { target: "codex" }).files.find((f) => f.path.endsWith(".mcp.json"));
   assert.deepEqual(JSON.parse(out.content).mcpServers.brain, { type: "stdio", command: "node", args: ["./scripts/mcp.mjs"], cwd: "." });
 });
+
+test("ports.json keepText: a text the plugin owns is never rewritten", () => {
+  const files = [
+    { path: ".claude-plugin/plugin.json", content: JSON.stringify({ name: "demo", version: "1.0.0" }) },
+    { path: "ports.json", content: JSON.stringify({ keepText: ["vault/CLAUDE.md"] }) },
+    { path: "skills/a/SKILL.md", content: "---\nname: a\ndescription: b\n---\nRead vault/CLAUDE.md, then CLAUDE.md.\n" },
+    { path: "scripts/x.mjs", content: 'const f = ["CLAUDE.md", "vault/CLAUDE.md"];\n' },
+  ];
+  const { files: out, warnings } = convertFiles(files, { target: "codex", root: "/r", name: "demo", rulesMode: "agents" });
+  assert.ok(out.find((f) => f.path === "skills/a/SKILL.md").content.includes("Read vault/CLAUDE.md, then AGENTS.md."));
+  assert.equal(out.find((f) => f.path === "scripts/x.mjs").content, 'const f = ["AGENTS.md", "vault/CLAUDE.md"];\n');
+  assert.deepEqual(warnings, []);
+});

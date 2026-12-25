@@ -14,6 +14,7 @@ Found while porting a plugin that builds other Claude Code plugins (Harness Crea
 - OpenCode: `--ask-mode mirror` (`askMode: "mirror"`). An `ask` decision is left to OpenCode where its own permission rules ask for that very command, so that OpenCode opens a real confirmation, and is treated as `soft` everywhere else. `pass` left a hole wherever a hook's pattern was finer than the fragment's wildcards; `soft` never opens a confirmation. How OpenCode matches a command against a pattern was measured on 1.18.34 (README, "What an `ask` decision becomes on OpenCode").
 - Mistral Vibe: an ask mode the adapter does not know is treated as `soft`, not as `pass` (a bundle built with `askMode: "mirror"` for OpenCode shares its options with the other targets).
 - OpenCode: an ask mode the guard does not know is treated as `soft` too.
+- `ports.json`: `keepText`, exact texts a port never rewrites. For a file that bears the name of Claude Code's rules file and is not one (a document of the folder the plugin manages).
 - Fix (Codex): an MCP server that lives in the plugin (`${CLAUDE_PLUGIN_ROOT}/...` in `.mcp.json`) never started, in silence: Codex fills in no anchor there. It is now a relative path with `"cwd": "."`, which Codex resolves from the plugin's folder. Seen in a real conversation on codex-cli 0.160.0.
 
 ## 0.7.1 - 2026-12-05
