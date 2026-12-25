@@ -1093,19 +1093,19 @@ test("ports.json: excludeHooks leaves a hook out of the ports, for every host or
   assert.throws(() => describeSource(withPorts({ excludeHooks: [42] }), { target: "codex" }), /ports\.json: "excludeHooks"/);
 });
 
-test("codex: a hook command ending with '; exit N' gets its cmd.exe form (commandWindows)", () => {
+test("codex: a hook command ending with '; exit N' gets a form that starts in every Windows shell (commandWindows)", () => {
   const files = plugin([{ path: "hooks/hooks.json", content: JSON.stringify(HOOKS) }, { path: "hooks/guard.mjs", content: "process.exit(0);\n" }]);
   const codex = JSON.parse(convertFiles(files, { target: "codex", root: "/r", name: "maker" }).files.find((f) => f.path === "hooks/hooks.json").content);
   const [guard, plain] = codex.hooks.PreToolUse[0].hooks;
   assert.equal(guard.command, 'node "${CLAUDE_PLUGIN_ROOT}/hooks/guard.mjs"; exit 0', "the POSIX form is kept: Codex reads it everywhere else");
-  assert.equal(guard.commandWindows, 'node "${CLAUDE_PLUGIN_ROOT}/hooks/guard.mjs" & exit /b 0');
+  assert.equal(guard.commandWindows, 'node "${CLAUDE_PLUGIN_ROOT}/hooks/guard.mjs"');
   assert.equal(plain.commandWindows, undefined, "a command without the tail runs as it is in cmd.exe");
   assert.equal(codex.hooks.PreToolUse[1].hooks[0].commandWindows, "node own-windows.mjs", "a hook that states its own Windows form keeps it");
   // OpenCode keeps the file as the plugin wrote it: its generated plugin applies the tail itself.
   const oc = convertFiles(files, { target: "opencode", root: "/r", name: "maker" }).files.find((f) => f.path === "hooks/hooks.json").content;
   assert.equal(oc, JSON.stringify(HOOKS), "untouched outside Codex");
   if (process.platform === "win32") {
-    // In the real cmd.exe: the POSIX tail kills the hook, the Windows form runs it and exits 0 without Node.
+    // In the real cmd.exe and the real PowerShell: only the form without a tail runs in both.
     const dir = tmp();
     fs.writeFileSync(path.join(dir, "guard.mjs"), 'process.stdout.write("ran");\n');
     const cmd = (line) => {
@@ -1117,8 +1117,16 @@ test("codex: a hook command ending with '; exit N' gets its cmd.exe form (comman
     };
     const script = path.join(dir, "guard.mjs");
     assert.notEqual(cmd(`node "${script}"; exit 0`).out, "ran", "cmd.exe glues the ';' to the path: the hook never starts");
-    assert.deepEqual(cmd(`node "${script}" & exit /b 0`), { out: "ran", code: 0 });
-    assert.equal(cmd(`no-such-node "${script}" & exit /b 0`).code, 0, "and a hook that cannot start still exits 0");
+    assert.deepEqual(cmd(`node "${script}"`), { out: "ran", code: 0 });
+    const ps = (line) => {
+      try {
+        return execFileSync("powershell.exe", ["-NoProfile", "-Command", line], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
+      } catch (e) {
+        return String(e.stdout ?? "").trim();
+      }
+    };
+    assert.notEqual(ps(`node "${script}" & exit /b 0`), "ran", "in PowerShell, the cmd.exe tail is a syntax error");
+    assert.equal(ps(`node "${script}"`), "ran");
   }
 });
 
